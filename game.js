@@ -151,6 +151,9 @@ class NeonPingPong {
       confirmNo: $("#confirmNo"),
       soundButton: $("#soundButton"),
       mobileHit: $("#mobileHit"),
+      mobileTilt: $("#mobileTilt"),
+      tiltLeft: $("#tiltLeft"),
+      tiltRight: $("#tiltRight"),
       mobileHint: $("#mobileHint"),
       history: $("#matchHistory"),
       clearRecords: $("#clearRecords"),
@@ -201,6 +204,8 @@ class NeonPingPong {
       lastTouchY: 0,
       lastTouchAt: 0,
       nextSwipeAt: 0,
+      tilt: 0,
+      tiltHold: 0,
     };
     this.audioContext = null;
     this.masterGain = null;
@@ -234,6 +239,7 @@ class NeonPingPong {
     this.renderRecords();
     this.ui.nickname.value = this.db.nickname;
     this.ui.mobileHit.hidden = true;
+    this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
     this.ball.visible = false;
 
@@ -867,6 +873,24 @@ class NeonPingPong {
       this.primaryAction();
     });
 
+    const bindTilt = (button, direction) => {
+      const start = (event) => {
+        event.preventDefault();
+        this.input.tiltHold = direction;
+        button.setPointerCapture?.(event.pointerId);
+      };
+      const stop = () => {
+        if (this.input.tiltHold === direction) this.input.tiltHold = 0;
+      };
+      button.addEventListener("pointerdown", start);
+      button.addEventListener("pointerup", stop);
+      button.addEventListener("pointercancel", stop);
+      button.addEventListener("pointerleave", stop);
+      button.addEventListener("lostpointercapture", stop);
+    };
+    bindTilt(this.ui.tiltLeft, -1);
+    bindTilt(this.ui.tiltRight, 1);
+
     this.canvas.addEventListener("pointermove", (event) => {
       this.updatePointerTarget(event);
       if (event.pointerType !== "touch" || this.input.pointerId !== event.pointerId) return;
@@ -1056,8 +1080,11 @@ class NeonPingPong {
 
     this.input.targetX = 0;
     this.input.targetY = 0.72;
+    this.input.tilt = 0;
+    this.input.tiltHold = 0;
     this.player.x = 0;
     this.player.y = 0.72;
+    this.player.yaw = 0;
     this.player.paddle.position.set(0, 0.72, TABLE.playerZ);
 
     this.ui.playerName.textContent = this.config.nickname;
@@ -1068,6 +1095,7 @@ class NeonPingPong {
     this.ui.pauseScreen.hidden = true;
     this.ui.hud.hidden = false;
     this.ui.mobileHit.hidden = false;
+    this.ui.mobileTilt.hidden = false;
     this.ui.mobileHint.hidden = false;
     this.canvas.inert = false;
     this.ui.hud.inert = false;
@@ -1098,6 +1126,7 @@ class NeonPingPong {
     this.ui.servePrompt.hidden = true;
     this.ui.pointToast.hidden = true;
     this.ui.mobileHit.hidden = true;
+    this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
     this.trailMeshes.forEach((mesh) => { mesh.visible = false; });
     this.canvas.inert = false;
@@ -1203,6 +1232,15 @@ class NeonPingPong {
     this.input.targetX = clamp(this.input.targetX, -1.48, 1.48);
     this.input.targetY = clamp(this.input.targetY, 0.26, 1.5);
 
+    const tiltKey = (this.keys.has("KeyE") || this.keys.has("Period") ? 1 : 0)
+      - (this.keys.has("KeyQ") || this.keys.has("Comma") ? 1 : 0)
+      + this.input.tiltHold;
+    if (tiltKey) {
+      this.input.tilt = clamp(this.input.tilt + tiltKey * dt * 2.8, -0.62, 0.62);
+    } else {
+      this.input.tilt = damp(this.input.tilt, 0, 6, dt);
+    }
+
     const now = performance.now();
     const chilled = now < this.player.chilledUntil;
     const response = chilled ? 5.5 : 19;
@@ -1227,11 +1265,13 @@ class NeonPingPong {
     const swingOffset = swingArc * 0.2;
     const swingSweep = swingArc * 0.09 * swingDir;
 
-    const leanTarget = clamp(-this.player.vx * 0.12, -0.32, 0.32);
+    const autoTilt = clamp(this.player.vx * 0.075, -0.32, 0.32);
+    const tiltTarget = clamp(this.input.tilt + autoTilt, -0.62, 0.62);
+    this.player.yaw = damp(this.player.yaw, tiltTarget, 13, dt);
+    const leanTarget = clamp(-this.player.vx * 0.1 + this.player.yaw * 0.22, -0.42, 0.42);
     const pitchTarget = clamp(this.player.vy * 0.085, -0.2, 0.2);
     this.player.tiltZ = damp(this.player.tiltZ, leanTarget, 10, dt);
     this.player.tiltX = damp(this.player.tiltX, pitchTarget, 10, dt);
-    this.player.yaw = damp(this.player.yaw, clamp(this.player.vx * 0.07, -0.16, 0.16), 9, dt);
 
     const idle = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.1) * 0.01;
     const idleX = this.reducedMotion ? 0 : Math.sin(this.elapsed * 1.35) * 0.006;
@@ -1246,7 +1286,7 @@ class NeonPingPong {
       TABLE.playerZ - swingOffset + this.player.recoil * 0.06,
     );
     this.player.paddle.rotation.x = this.player.tiltX - swingOffset * 1.15 + wobbleRoll + this.player.recoil * 0.2;
-    this.player.paddle.rotation.y = Math.PI + this.player.yaw + swingSweep * 1.7 + Math.sin(this.elapsed * 0.9) * 0.012;
+    this.player.paddle.rotation.y = Math.PI - this.player.yaw - swingSweep * 1.7 + Math.sin(this.elapsed * 0.9) * 0.012;
     this.player.paddle.rotation.z = this.player.tiltZ + Math.sin(this.elapsed * 1.6) * 0.008 + swingArc * 0.05 * swingDir;
 
     this.setPaddleAccent(this.player, chilled ? POWER_TYPES.ice.color : (orbColor ?? this.player.baseAccent));
@@ -1305,14 +1345,14 @@ class NeonPingPong {
       || 1;
     const swingOffset = swingArc * 0.24;
     const swingSweep = swingArc * 0.1 * swingDir;
-    const leanTarget = clamp(-this.bot.vx * 0.13, -0.36, 0.36);
+    const yawTarget = this.state === "playing"
+      ? clamp((this.ball.position.x - this.bot.x) * 0.16, -0.5, 0.5)
+      : Math.sin(time * 0.9) * 0.06;
+    this.bot.yaw = damp(this.bot.yaw, yawTarget, 8, dt);
+    const leanTarget = clamp(-this.bot.vx * 0.13 + this.bot.yaw * 0.2, -0.46, 0.46);
     const pitchTarget = clamp(this.bot.vy * 0.09, -0.22, 0.22);
     this.bot.tiltZ = damp(this.bot.tiltZ, leanTarget, 9, dt);
     this.bot.tiltX = damp(this.bot.tiltX, pitchTarget, 9, dt);
-    const yawTarget = this.state === "playing"
-      ? clamp((this.ball.position.x - this.bot.x) * 0.09, -0.26, 0.26)
-      : 0;
-    this.bot.yaw = damp(this.bot.yaw, yawTarget, 7, dt);
     const idle = this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.03;
     const idleX = this.reducedMotion ? 0 : Math.sin(time * 1.1) * 0.012;
     const wobbleRoll = Math.sin(time * 30) * this.bot.wobble * 0.11;
@@ -1365,18 +1405,19 @@ class NeonPingPong {
     this.ball.position.set(contactX, contactY, TABLE.playerZ - 0.075);
 
     const direction = Math.sign(this.player.x) || (Math.random() < 0.5 ? -1 : 1);
+    const aim = this.player.yaw * 0.9;
     let targetX;
     let targetZ;
     let duration;
 
     if (quality === "block") {
-      targetX = clamp(this.player.x * 0.35 + random(-0.28, 0.28), -0.8, 0.8);
+      targetX = clamp(this.player.x * 0.35 + random(-0.28, 0.28) + aim * 0.55, -0.8, 0.8);
       targetZ = random(-1.35, -0.65);
       duration = random(0.96, 1.08);
     } else {
       const aggression = quality === "perfect" ? 1 : 0.72;
       targetX = clamp(
-        this.player.x * 0.72 * aggression - offsetX * 1.25 + direction * random(0.03, 0.2),
+        this.player.x * 0.72 * aggression - offsetX * 1.25 + direction * random(0.03, 0.2) + aim,
         -1.36,
         1.36,
       );
@@ -1705,6 +1746,7 @@ class NeonPingPong {
     this.ui.pointToast.hidden = true;
     this.ui.servePrompt.hidden = true;
     this.ui.mobileHit.hidden = true;
+    this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
     this.canvas.inert = true;
     this.ui.hud.inert = true;
@@ -1724,6 +1766,7 @@ class NeonPingPong {
     this.state = "paused";
     this.ui.pauseScreen.hidden = false;
     this.ui.mobileHit.hidden = true;
+    this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
     this.canvas.inert = true;
     this.ui.hud.inert = true;
@@ -1735,6 +1778,7 @@ class NeonPingPong {
     this.state = this.pausedFrom;
     this.ui.pauseScreen.hidden = true;
     this.ui.mobileHit.hidden = false;
+    this.ui.mobileTilt.hidden = false;
     this.ui.mobileHint.hidden = false;
     this.canvas.inert = false;
     this.ui.hud.inert = false;

@@ -32,26 +32,30 @@
       ></canvas>
 
       <header id="gameHud" class="game-hud" hidden>
-        <div class="hud-identity">
-          <span class="hud-kicker">Tú</span>
-          <strong id="hudPlayerName">Jugador</strong>
-        </div>
-
         <div class="scoreboard" aria-label="Marcador del partido" aria-live="polite" aria-atomic="true">
-          <span id="playerScore">0</span>
-          <span class="score-divider" aria-hidden="true">:</span>
-          <span id="botScore">0</span>
+          <div class="scoreboard__side scoreboard__side--you">
+            <span class="scoreboard__label">Tú</span>
+            <strong id="hudPlayerName">Jugador</strong>
+          </div>
+          <div class="scoreboard__scores">
+            <span id="playerScore">0</span>
+            <span class="score-divider" aria-hidden="true">:</span>
+            <span id="botScore">0</span>
+          </div>
+          <div class="scoreboard__side scoreboard__side--bot">
+            <span class="scoreboard__label">Rival · <span id="hudBotStyle">Defensivo</span></span>
+            <strong id="hudBotName">Muralla</strong>
+          </div>
+          <div class="match-meta">
+            <span id="rallyLabel">Rally 0</span>
+            <span aria-hidden="true">·</span>
+            <span>A 7, ventaja de 2</span>
+          </div>
         </div>
 
-        <div class="hud-identity hud-identity--bot">
-          <span class="hud-kicker">Rival · <span id="hudBotStyle">Defensivo</span></span>
-          <strong id="hudBotName">Muralla</strong>
-        </div>
-
-        <div class="match-meta">
-          <span id="rallyLabel">Rally 0</span>
-          <span aria-hidden="true">·</span>
-          <span>A 7, ventaja de 2</span>
+        <div id="powerStatus" class="power-status" role="status" aria-live="polite" hidden>
+          <span class="power-status__dot" aria-hidden="true"></span>
+          <span id="powerStatusText">Bola de fuego</span>
         </div>
 
         <div class="hud-actions">
@@ -75,107 +79,126 @@
 
       <main id="menuScreen" class="menu-screen" tabindex="-1">
         <div class="menu-shell">
-          <section class="hero-panel" aria-labelledby="gameTitle">
-            <header class="game-heading">
-              <p class="eyebrow">Tenis de mesa 3D</p>
-              <h1 id="gameTitle">Ping Pong</h1>
-              <p class="hero-copy">Elige un rival y juega una partida a 7 puntos.</p>
-            </header>
+          <header class="menu-header">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M14.5 3.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z" />
+                  <path d="m9.6 14.4-5 5" />
+                  <circle cx="19" cy="18.5" r="1.8" />
+                </svg>
+              </span>
+              <div class="brand-text">
+                <p class="eyebrow">Tenis de mesa 3D</p>
+                <h1 id="gameTitle">Ping Pong</h1>
+              </div>
+            </div>
+            <p class="hero-copy">Elige un rival y juega una partida a 7 puntos.</p>
+          </header>
 
-            <form id="startForm" class="start-form" novalidate>
-              <div class="field-group">
-                <div class="label-row">
-                  <label for="nickname">Nombre</label>
-                  <span>2–16 caracteres</span>
+          <div class="menu-grid">
+            <section class="play-panel" aria-label="Nueva partida">
+              <form id="startForm" class="start-form" novalidate>
+                <div class="field-group">
+                  <div class="label-row">
+                    <label for="nickname">Tu nombre</label>
+                    <span>2–16 caracteres</span>
+                  </div>
+                  <input
+                    id="nickname"
+                    name="nickname"
+                    type="text"
+                    minlength="2"
+                    maxlength="16"
+                    placeholder="Tu nombre"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    aria-describedby="nicknameError"
+                    required
+                  />
+                  <p id="nicknameError" class="field-error" aria-live="polite"></p>
                 </div>
-                <input
-                  id="nickname"
-                  name="nickname"
-                  type="text"
-                  minlength="2"
-                  maxlength="16"
-                  placeholder="Tu nombre"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  aria-describedby="nicknameError"
-                  required
-                />
-                <p id="nicknameError" class="field-error" aria-live="polite"></p>
+
+                <fieldset class="opponent-picker">
+                  <legend>Elige rival</legend>
+                  <div class="opponent-grid">
+                    <label class="opponent-card" style="--card-accent: #79cfe8">
+                      <input type="radio" name="botStyle" value="guardian" checked />
+                      <span class="opponent-card__top">
+                        <strong>Muralla</strong>
+                        <span class="opponent-style">Defensivo</span>
+                      </span>
+                      <span class="opponent-description">Defensa paciente y golpes altos.</span>
+                    </label>
+
+                    <label class="opponent-card" style="--card-accent: #ef7d87">
+                      <input type="radio" name="botStyle" value="viper" />
+                      <span class="opponent-card__top">
+                        <strong>Viper</strong>
+                        <span class="opponent-style">Agresivo</span>
+                      </span>
+                      <span class="opponent-description">Golpes rápidos y cruzados.</span>
+                    </label>
+
+                    <label class="opponent-card" style="--card-accent: #b7a0d8">
+                      <input type="radio" name="botStyle" value="nexus" />
+                      <span class="opponent-card__top">
+                        <strong>Nébula</strong>
+                        <span class="opponent-style">Caótico</span>
+                      </span>
+                      <span class="opponent-description">Efectos y ritmo imprevisible.</span>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <button class="primary-button start-button" type="submit">
+                  <span>Jugar</span>
+                  <svg class="button-arrow" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 12h14M13 6l6 6-6 6" />
+                  </svg>
+                </button>
+              </form>
+
+              <div class="control-hints" aria-label="Controles del juego">
+                <span><kbd>Ratón</kbd> Mover</span>
+                <span><kbd>Clic</kbd> Golpear</span>
+                <span><kbd>Q</kbd><kbd>E</kbd> Inclinar</span>
+                <span><kbd>Espacio</kbd> Sacar</span>
+                <span><kbd>Esc</kbd> Pausa</span>
+              </div>
+            </section>
+
+            <aside class="records-panel" aria-labelledby="recordsTitle">
+              <div class="records-heading">
+                <p class="eyebrow">En este dispositivo</p>
+                <h2 id="recordsTitle">Historial</h2>
               </div>
 
-              <fieldset class="opponent-picker">
-                <legend>Rival</legend>
-                <div class="opponent-grid">
-                  <label class="opponent-card" style="--card-accent: #79cfe8">
-                    <input type="radio" name="botStyle" value="guardian" checked />
-                    <span class="opponent-card__top">
-                      <strong>Muralla</strong>
-                      <span class="opponent-style">Defensivo</span>
-                    </span>
-                    <span class="opponent-description">Defensa paciente y golpes altos.</span>
-                  </label>
-
-                  <label class="opponent-card" style="--card-accent: #ef7d87">
-                    <input type="radio" name="botStyle" value="viper" />
-                    <span class="opponent-card__top">
-                      <strong>Viper</strong>
-                      <span class="opponent-style">Agresivo</span>
-                    </span>
-                    <span class="opponent-description">Golpes rápidos y cruzados.</span>
-                  </label>
-
-                  <label class="opponent-card" style="--card-accent: #b7a0d8">
-                    <input type="radio" name="botStyle" value="nexus" />
-                    <span class="opponent-card__top">
-                      <strong>Nébula</strong>
-                      <span class="opponent-style">Caótico</span>
-                    </span>
-                    <span class="opponent-description">Efectos y ritmo imprevisible.</span>
-                  </label>
+              <dl class="career-stats">
+                <div>
+                  <dt>Victorias</dt>
+                  <dd id="totalWins">0</dd>
                 </div>
-              </fieldset>
+                <div>
+                  <dt>Partidos</dt>
+                  <dd id="totalMatches">0</dd>
+                </div>
+                <div>
+                  <dt>Mejor rally</dt>
+                  <dd id="bestRally">0</dd>
+                </div>
+              </dl>
 
-              <button class="primary-button" type="submit">Jugar</button>
-            </form>
-
-            <div class="control-hints" aria-label="Controles del juego">
-              <span><kbd>Ratón</kbd> Mover</span>
-              <span><kbd>Clic</kbd> Golpear</span>
-              <span><kbd>Espacio</kbd> Sacar</span>
-              <span><kbd>Esc</kbd> Pausa</span>
-            </div>
-          </section>
-
-          <aside class="records-panel" aria-labelledby="recordsTitle">
-            <div class="records-heading">
-              <p class="eyebrow">En este dispositivo</p>
-              <h2 id="recordsTitle">Historial</h2>
-            </div>
-
-            <dl class="career-stats">
-              <div>
-                <dt>Victorias</dt>
-                <dd id="totalWins">0</dd>
+              <div class="history-heading">
+                <h3 id="historyTitle" tabindex="-1">Últimos partidos</h3>
+                <button id="clearRecords" class="text-button" type="button">Borrar historial</button>
               </div>
-              <div>
-                <dt>Partidos</dt>
-                <dd id="totalMatches">0</dd>
-              </div>
-              <div>
-                <dt>Mejor rally</dt>
-                <dd id="bestRally">0</dd>
-              </div>
-            </dl>
-
-            <div class="history-heading">
-              <h3 id="historyTitle" tabindex="-1">Últimos partidos</h3>
-              <button id="clearRecords" class="text-button" type="button">Borrar historial</button>
-            </div>
-            <ol id="matchHistory" class="match-history">
-              <li class="empty-history">Todavía no hay partidas.</li>
-            </ol>
-          </aside>
+              <ol id="matchHistory" class="match-history">
+                <li class="empty-history">Todavía no hay partidas.</li>
+              </ol>
+            </aside>
+          </div>
         </div>
       </main>
 
@@ -187,14 +210,14 @@
         <strong id="pointTitle">Punto ganado</strong>
       </div>
       <div id="hitFeedback" class="hit-feedback" aria-hidden="true"></div>
-      <div id="powerStatus" class="power-status" role="status" aria-live="polite" hidden>
-        <span class="power-status__dot" aria-hidden="true"></span>
-        <span id="powerStatusText">Bola de fuego</span>
-      </div>
 
       <button id="mobileHit" class="mobile-hit" type="button" aria-label="Golpear la bola" hidden>
         Golpear
       </button>
+      <div id="mobileTilt" class="mobile-tilt" hidden>
+        <button id="tiltLeft" class="tilt-button" type="button" aria-label="Inclinar la pala a la izquierda">‹</button>
+        <button id="tiltRight" class="tilt-button" type="button" aria-label="Inclinar la pala a la derecha">›</button>
+      </div>
       <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Desliza para golpear</div>
 
       <section id="pauseScreen" class="modal-screen" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>

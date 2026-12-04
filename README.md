@@ -18,10 +18,13 @@ La entrada es `index.html`; three.js y los módulos se sirven localmente desde `
 | Acción | Ratón / teclado | Táctil |
 | --- | --- | --- |
 | Mover la pala | Mover el ratón o flechas / WASD | Arrastrar |
+| Inclinar la pala | `Q` / `E` | Botones `‹` / `›` |
 | Golpear | Clic o `Espacio` | Botón **Golpear**, tocar o deslizar la pala hacia la bola |
 | Sacar | Clic o `Espacio` | Botón **Sacar** |
 | Pausa | `Esc` o `P` | Botón de pausa |
 | Silenciar | `M` o botón de sonido | Botón de sonido |
+
+Inclinar la pala cambia su ángulo y desvía la dirección de la devolución: inclina hacia el lado al que quieras dirigir la bola.
 
 ## Poderes
 
