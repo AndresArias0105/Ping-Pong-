@@ -1,0 +1,1685 @@
+import * as THREE from "three";
+
+const $ = (selector) => document.querySelector(selector);
+const clamp = THREE.MathUtils.clamp;
+const damp = THREE.MathUtils.damp;
+const random = (min, max) => min + Math.random() * (max - min);
+
+const TABLE = Object.freeze({
+  width: 3.4,
+  length: 5.6,
+  netHeight: 0.38,
+  playerZ: 2.25,
+  botZ: -2.25,
+  ballRadius: 0.075,
+  gravity: 9.8,
+});
+
+const WINNING_SCORE = 7;
+const STORAGE_KEY = "ping-pong-neon.save.v1";
+
+const BOT_STYLES = Object.freeze({
+  guardian: {
+    name: "Muralla",
+    styleName: "Defensivo",
+    color: 0x62ddff,
+    cssColor: "#62ddff",
+    speed: 2.55,
+    reach: 0.42,
+    error: 0.18,
+    missChance: 0.05,
+    idleRange: 0.52,
+  },
+  viper: {
+    name: "Viper",
+    styleName: "Agresivo",
+    color: 0xff7183,
+    cssColor: "#ff7183",
+    speed: 3.9,
+    reach: 0.36,
+    error: 0.28,
+    missChance: 0.1,
+    idleRange: 0.9,
+  },
+  nexus: {
+    name: "Nébula",
+    styleName: "Caótico",
+    color: 0xb896ff,
+    cssColor: "#b896ff",
+    speed: 3.25,
+    reach: 0.38,
+    error: 0.4,
+    missChance: 0.13,
+    idleRange: 1.15,
+  },
+});
+
+const dateFormatter = new Intl.DateTimeFormat("es", {
+  day: "2-digit",
+  month: "short",
+});
+
+function loadDatabase() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (!parsed || typeof parsed !== "object") throw new Error("Empty save");
+    return {
+      nickname: typeof parsed.nickname === "string" ? parsed.nickname.slice(0, 16) : "",
+      matches: Array.isArray(parsed.matches)
+        ? parsed.matches.filter((match) => match && typeof match === "object").slice(0, 30)
+        : [],
+      bestRally: Number.isFinite(parsed.bestRally) ? Math.max(0, parsed.bestRally) : 0,
+      muted: Boolean(parsed.muted),
+      botKey: ["guardian", "viper", "nexus"].includes(parsed.botKey) ? parsed.botKey : "guardian",
+    };
+  } catch {
+    return { nickname: "", matches: [], bestRally: 0, muted: false, botKey: "guardian" };
+  }
+}
+
+function moveTowards(current, target, maxDelta) {
+  if (Math.abs(target - current) <= maxDelta) return target;
+  return current + Math.sign(target - current) * maxDelta;
+}
+
+function randomNormal() {
+  return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+}
+
+class NeonPingPong {
+  constructor() {
+    this.canvas = $(`#gameCanvas`);
+    this.ui = {
+      menu: $("#menuScreen"),
+      hud: $("#gameHud"),
+      skipLink: $("#skipLink"),
+      form: $("#startForm"),
+      nickname: $("#nickname"),
+      nicknameError: $("#nicknameError"),
+      playerName: $("#hudPlayerName"),
+      botName: $("#hudBotName"),
+      botStyle: $("#hudBotStyle"),
+      playerScore: $("#playerScore"),
+      botScore: $("#botScore"),
+      rally: $("#rallyLabel"),
+      servePrompt: $("#servePrompt"),
+      servePromptText: $("#servePromptText"),
+      pointToast: $("#pointToast"),
+      pointEyebrow: $("#pointEyebrow"),
+      pointTitle: $("#pointTitle"),
+      hitFeedback: $("#hitFeedback"),
+      pauseScreen: $("#pauseScreen"),
+      endScreen: $("#endScreen"),
+      confirmScreen: $("#confirmScreen"),
+      confirmTitle: $("#confirmTitle"),
+      confirmMessage: $("#confirmMessage"),
+      confirmYes: $("#confirmYes"),
+      confirmNo: $("#confirmNo"),
+      soundButton: $("#soundButton"),
+      mobileHit: $("#mobileHit"),
+      mobileHint: $("#mobileHint"),
+      history: $("#matchHistory"),
+      clearRecords: $("#clearRecords"),
+      totalWins: $("#totalWins"),
+      totalMatches: $("#totalMatches"),
+      bestRally: $("#bestRally"),
+      endEyebrow: $("#endEyebrow"),
+      endTitle: $("#endTitle"),
+      endSummary: $("#endSummary"),
+      finalPlayerScore: $("#finalPlayerScore"),
+      finalBotScore: $("#finalBotScore"),
+      endBestRally: $("#endBestRally"),
+      endPointsWon: $("#endPointsWon"),
+      endBotStyle: $("#endBotStyle"),
+      newRecord: $("#newRecord"),
+    };
+
+    this.db = loadDatabase();
+    this.state = "menu";
+    this.pausedFrom = "playing";
+    this.selectedBot = this.db.botKey;
+    this.config = {
+      nickname: this.db.nickname || "Jugador",
+      botKey: this.db.botKey,
+      bot: BOT_STYLES[this.db.botKey],
+    };
+    this.scores = { player: 0, bot: 0 };
+    this.matchStats = { bestRally: 0, pointsWon: 0 };
+    this.currentRally = 0;
+    this.lastHitter = null;
+    this.validBounce = false;
+    this.bounceSide = null;
+    this.ballCurve = 0;
+    this.pointResetAt = 0;
+    this.elapsed = 0;
+    this.cameraKick = 0;
+    this.keys = new Set();
+    this.input = { targetX: 0, targetY: 0.72, pointerId: null, touchStarted: 0, touchX: 0, touchY: 0 };
+    this.audioContext = null;
+    this.masterGain = null;
+    this.pendingConfirm = null;
+    this.confirmBackground = [];
+    this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    this.velocity = new THREE.Vector3();
+    this.pointer = new THREE.Vector2();
+    this.raycaster = new THREE.Raycaster();
+    this.pointerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -TABLE.playerZ);
+    this.pointerHit = new THREE.Vector3();
+    this.cameraTarget = new THREE.Vector3();
+    this.tempVector = new THREE.Vector3();
+
+    this.initRenderer();
+    this.initScene();
+    this.bindEvents();
+    const savedBotRadio = document.querySelector(`input[name='botStyle'][value='${this.selectedBot}']`);
+    if (savedBotRadio) savedBotRadio.checked = true;
+    this.setupBot(this.selectedBot);
+    this.updateSoundButton();
+    this.renderRecords();
+    this.ui.nickname.value = this.db.nickname;
+    this.ui.mobileHit.hidden = true;
+    this.ui.mobileHint.hidden = true;
+    this.ball.visible = false;
+
+    this.timer = new THREE.Timer();
+    this.timer.connect(document);
+    this.renderer.setAnimationLoop(() => this.animate());
+  }
+
+  initRenderer() {
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        antialias: true,
+        powerPreference: "high-performance",
+      });
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.02;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    } catch (error) {
+      $(".hero-copy").textContent =
+        "No se pudo iniciar WebGL. Abre el juego en un navegador actualizado con aceleración gráfica activada.";
+       $("button[type='submit']").disabled = true;
+      throw error;
+    }
+  }
+
+  initScene() {
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x070b12);
+    this.scene.fog = new THREE.FogExp2(0x070b12, 0.035);
+
+    this.camera = new THREE.PerspectiveCamera(
+      64,
+      window.innerWidth / window.innerHeight,
+      0.05,
+      80,
+    );
+    this.camera.position.set(0, 1.6, 3.8);
+    this.camera.lookAt(0, 0.5, -1.4);
+
+    this.createArena();
+    this.createPaddles();
+    this.createBall();
+    this.createLights();
+  }
+
+  createArena() {
+    const arena = new THREE.Group();
+    this.scene.add(arena);
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshStandardMaterial({ color: 0x080d14, roughness: 0.92, metalness: 0.08 }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -1.4;
+    floor.receiveShadow = true;
+    arena.add(floor);
+
+    const grid = new THREE.GridHelper(40, 44, 0x29434c, 0x142630);
+    grid.position.y = -1.385;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.42;
+    arena.add(grid);
+
+    const table = new THREE.Group();
+    arena.add(table);
+
+    const tableMaterial = new THREE.MeshStandardMaterial({
+      color: 0x0b2b35,
+      roughness: 0.72,
+      metalness: 0.12,
+    });
+    const edgeMaterial = new THREE.MeshStandardMaterial({
+      color: 0x15232b,
+      roughness: 0.45,
+      metalness: 0.65,
+    });
+
+    const top = new THREE.Mesh(
+      new THREE.BoxGeometry(TABLE.width, 0.16, TABLE.length),
+      tableMaterial,
+    );
+    top.position.y = -0.08;
+    top.receiveShadow = true;
+    top.castShadow = true;
+    table.add(top);
+
+    const apronMaterial = new THREE.MeshStandardMaterial({
+      color: 0x0b171e,
+      roughness: 0.55,
+      metalness: 0.5,
+    });
+    const apronLong = new THREE.BoxGeometry(0.08, 0.2, TABLE.length);
+    for (const side of [-1, 1]) {
+      const apron = new THREE.Mesh(apronLong, apronMaterial);
+      apron.position.set(side * (TABLE.width / 2 + 0.015), -0.16, 0);
+      table.add(apron);
+    }
+
+    const lineMaterial = new THREE.MeshBasicMaterial({
+      color: 0xe5f5f1,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const lineY = 0.012;
+    const sideLineGeometry = new THREE.BoxGeometry(0.025, 0.009, TABLE.length - 0.12);
+    for (const side of [-1, 1]) {
+      const line = new THREE.Mesh(sideLineGeometry, lineMaterial);
+      line.position.set(side * (TABLE.width / 2 - 0.075), lineY, 0);
+      table.add(line);
+    }
+
+    const endLineGeometry = new THREE.BoxGeometry(TABLE.width - 0.12, 0.009, 0.025);
+    for (const side of [-1, 1]) {
+      const line = new THREE.Mesh(endLineGeometry, lineMaterial);
+      line.position.set(0, lineY, side * (TABLE.length / 2 - 0.075));
+      table.add(line);
+    }
+
+    const centerLine = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.008, TABLE.length - 0.14),
+      new THREE.MeshBasicMaterial({ color: 0xd8ebe7, transparent: true, opacity: 0.24 }),
+    );
+    centerLine.position.y = lineY;
+    table.add(centerLine);
+
+    const glowMaterial = new THREE.MeshBasicMaterial({
+      color: 0x48c9d8,
+      transparent: true,
+      opacity: 0.32,
+    });
+    const underGlow = new THREE.Mesh(
+      new THREE.BoxGeometry(TABLE.width + 0.08, 0.018, TABLE.length + 0.08),
+      glowMaterial,
+    );
+    underGlow.position.y = -0.205;
+    table.add(underGlow);
+
+    const legGeometry = new THREE.BoxGeometry(0.12, 1.24, 0.12);
+    for (const x of [-1.34, 1.34]) {
+      for (const z of [-2.15, 2.15]) {
+        const leg = new THREE.Mesh(legGeometry, edgeMaterial);
+        leg.position.set(x, -0.82, z);
+        leg.castShadow = true;
+        table.add(leg);
+      }
+    }
+
+    const crossBar = new THREE.Mesh(new THREE.BoxGeometry(2.72, 0.07, 0.07), edgeMaterial);
+    crossBar.position.set(0, -1.17, -2.15);
+    table.add(crossBar);
+
+    this.createNet(table);
+
+    this.ringMaterial = new THREE.MeshBasicMaterial({
+      color: BOT_STYLES.guardian.color,
+      transparent: true,
+      opacity: 0.2,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.012, 6, 100), this.ringMaterial);
+    ring.position.set(0, 1.3, -5.8);
+    arena.add(ring);
+    this.arenaRing = ring;
+
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.12, 0.008, 6, 100),
+      new THREE.MeshBasicMaterial({ color: 0x62ddff, transparent: true, opacity: 0.09 }),
+    );
+    outerRing.position.copy(ring.position);
+    arena.add(outerRing);
+    this.outerRing = outerRing;
+
+    for (const side of [-1, 1]) {
+      const lightBar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.025, 2.8, 0.025),
+        new THREE.MeshBasicMaterial({ color: side < 0 ? 0x62ddff : 0xb896ff, transparent: true, opacity: 0.5 }),
+      );
+      lightBar.position.set(side * 4.6, 0.7, -4.8);
+      arena.add(lightBar);
+    }
+
+    const particleCount = 260;
+    const positions = new Float32Array(particleCount * 3);
+    for (let i = 0; i < particleCount; i += 1) {
+      positions[i * 3] = random(-10, 10);
+      positions[i * 3 + 1] = random(-1, 7);
+      positions[i * 3 + 2] = random(-10, 5);
+    }
+    const particleGeometry = new THREE.BufferGeometry();
+    particleGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    this.dust = new THREE.Points(
+      particleGeometry,
+      new THREE.PointsMaterial({
+        color: 0x91c9d4,
+        size: 0.014,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      }),
+    );
+    arena.add(this.dust);
+  }
+
+  createNet(parent) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 64;
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, 256, 64);
+    context.strokeStyle = "rgba(220, 240, 241, 0.5)";
+    context.lineWidth = 1;
+    for (let x = 0; x <= 256; x += 12) {
+      context.beginPath();
+      context.moveTo(x, 0);
+      context.lineTo(x, 64);
+      context.stroke();
+    }
+    for (let y = 0; y <= 64; y += 10) {
+      context.beginPath();
+      context.moveTo(0, y);
+      context.lineTo(256, y);
+      context.stroke();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const net = new THREE.Mesh(
+      new THREE.PlaneGeometry(TABLE.width + 0.25, TABLE.netHeight),
+      new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    net.position.y = TABLE.netHeight / 2;
+    parent.add(net);
+
+    const tape = new THREE.Mesh(
+      new THREE.BoxGeometry(TABLE.width + 0.29, 0.035, 0.035),
+      new THREE.MeshStandardMaterial({ color: 0xe6eeeb, roughness: 0.7 }),
+    );
+    tape.position.y = TABLE.netHeight;
+    parent.add(tape);
+
+    const postGeometry = new THREE.CylinderGeometry(0.025, 0.025, TABLE.netHeight + 0.1, 12);
+    const postMaterial = new THREE.MeshStandardMaterial({
+      color: 0x8a9ba2,
+      metalness: 0.8,
+      roughness: 0.25,
+    });
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(postGeometry, postMaterial);
+      post.position.set(side * (TABLE.width / 2 + 0.16), TABLE.netHeight / 2, 0);
+      parent.add(post);
+    }
+  }
+
+  createPaddle(faceColor, rimColor) {
+    const group = new THREE.Group();
+    const rubberMaterial = new THREE.MeshStandardMaterial({
+      color: 0x11151b,
+      roughness: 0.83,
+      metalness: 0.03,
+    });
+    const faceMaterial = new THREE.MeshStandardMaterial({
+      color: faceColor,
+      emissive: faceColor,
+      emissiveIntensity: 0.08,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const rimMaterial = new THREE.MeshStandardMaterial({
+      color: rimColor,
+      emissive: rimColor,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, 0.065, 40), rubberMaterial);
+    body.rotation.x = Math.PI / 2;
+    body.castShadow = true;
+    group.add(body);
+
+    const front = new THREE.Mesh(new THREE.CircleGeometry(0.286, 40), faceMaterial);
+    front.position.z = 0.036;
+    group.add(front);
+
+    const back = new THREE.Mesh(new THREE.CircleGeometry(0.286, 40), faceMaterial.clone());
+    back.position.z = -0.036;
+    back.rotation.y = Math.PI;
+    group.add(back);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.014, 8, 48), rimMaterial);
+    group.add(rim);
+
+    const handle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.4, 0.095),
+      new THREE.MeshStandardMaterial({ color: 0x9b6845, roughness: 0.65, metalness: 0.05 }),
+    );
+    handle.position.y = -0.4;
+    handle.castShadow = true;
+    group.add(handle);
+
+    const grip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.145, 0.22, 0.105),
+      new THREE.MeshStandardMaterial({ color: 0x171b22, roughness: 0.85 }),
+    );
+    grip.position.y = -0.49;
+    group.add(grip);
+
+    group.userData.faceMaterials = [front.material, back.material];
+    group.userData.rimMaterial = rimMaterial;
+    return group;
+  }
+
+  createPaddles() {
+    this.player = {
+      paddle: this.createPaddle(0xd94b5d, 0xceff5a),
+      x: 0,
+      y: 0.72,
+      swingAge: 1,
+      swingUntil: 0,
+      nextSwingAt: 0,
+    };
+    this.player.paddle.rotation.y = Math.PI;
+    this.player.paddle.scale.setScalar(0.62);
+    this.player.paddle.position.set(0, 0.72, TABLE.playerZ);
+    this.scene.add(this.player.paddle);
+
+    this.bot = {
+      paddle: this.createPaddle(0x242331, BOT_STYLES.guardian.color),
+      x: 0,
+      y: 0.9,
+      targetX: 0,
+      targetY: 0.9,
+      errorOffset: 0,
+      attempted: false,
+      swingAge: 1,
+    };
+    this.bot.paddle.scale.setScalar(1.12);
+    this.bot.paddle.position.set(0, 0.9, TABLE.botZ);
+    this.scene.add(this.bot.paddle);
+
+    const glowCanvas = document.createElement("canvas");
+    glowCanvas.width = 128;
+    glowCanvas.height = 128;
+    const glowContext = glowCanvas.getContext("2d");
+    const gradient = glowContext.createRadialGradient(64, 64, 2, 64, 64, 62);
+    gradient.addColorStop(0, "rgba(255, 255, 255, 0.75)");
+    gradient.addColorStop(0.32, "rgba(255, 255, 255, 0.22)");
+    gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+    glowContext.fillStyle = gradient;
+    glowContext.fillRect(0, 0, 128, 128);
+    const glowTexture = new THREE.CanvasTexture(glowCanvas);
+    glowTexture.colorSpace = THREE.SRGBColorSpace;
+    this.botGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTexture,
+        color: BOT_STYLES.guardian.color,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.botGlow.scale.set(1.25, 1.25, 1);
+    this.scene.add(this.botGlow);
+  }
+
+  createBall() {
+    this.ball = new THREE.Mesh(
+      new THREE.SphereGeometry(TABLE.ballRadius, 24, 18),
+      new THREE.MeshStandardMaterial({
+        color: 0xfff8dc,
+        emissive: 0x8b7e3d,
+        emissiveIntensity: 0.25,
+        roughness: 0.34,
+        metalness: 0.02,
+      }),
+    );
+    this.ball.castShadow = true;
+    this.scene.add(this.ball);
+
+    const glow = new THREE.PointLight(0xffedb0, 1.3, 1.7, 2);
+    this.ball.add(glow);
+
+    this.trail = [];
+    this.trailMeshes = [];
+    const trailGeometry = new THREE.SphereGeometry(TABLE.ballRadius * 0.72, 10, 8);
+    for (let i = 0; i < 12; i += 1) {
+      const material = new THREE.MeshBasicMaterial({
+        color: 0xceff5a,
+        transparent: true,
+        opacity: (1 - i / 12) * 0.16,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(trailGeometry, material);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.trailMeshes.push(mesh);
+      this.trail.push(new THREE.Vector3());
+    }
+  }
+
+  createLights() {
+    this.scene.add(new THREE.HemisphereLight(0xc4e5ed, 0x071016, 0.9));
+
+    const key = new THREE.DirectionalLight(0xffffff, 1.15);
+    key.position.set(-3, 6, 4);
+    this.scene.add(key);
+
+    const spot = new THREE.SpotLight(0xe3f7ff, 78, 20, Math.PI / 3.3, 0.55, 1.25);
+    spot.position.set(0, 6.2, 1.1);
+    spot.target.position.set(0, 0, -0.5);
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.bias = -0.00035;
+    spot.shadow.normalBias = 0.025;
+    this.scene.add(spot, spot.target);
+
+    const cyanLight = new THREE.PointLight(0x52d9ff, 34, 12, 1.7);
+    cyanLight.position.set(-4, 2.6, -3.5);
+    this.scene.add(cyanLight);
+
+    const violetLight = new THREE.PointLight(0xa77bff, 28, 11, 1.7);
+    violetLight.position.set(4, 2, -4.5);
+    this.scene.add(violetLight);
+  }
+
+  bindEvents() {
+    this.ui.form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const nickname = this.validateNickname();
+      if (!nickname) return;
+      this.initAudio();
+      this.config.nickname = nickname;
+      this.db.nickname = nickname;
+      this.saveDatabase();
+      this.startMatch();
+    });
+
+    this.ui.nickname.addEventListener("input", () => {
+      this.ui.nickname.removeAttribute("aria-invalid");
+      this.ui.nicknameError.textContent = "";
+    });
+
+    document.querySelectorAll("input[name='botStyle']").forEach((input) => {
+      input.addEventListener("change", () => {
+        if (!input.checked) return;
+        this.selectedBot = input.value;
+        this.db.botKey = input.value;
+        this.saveDatabase();
+        this.setupBot(input.value);
+        this.playSound("select");
+      });
+    });
+
+    $("#pauseButton").addEventListener("click", () => this.pauseGame());
+    $("#resumeButton").addEventListener("click", () => this.resumeGame());
+    $("#restartButton").addEventListener("click", () => {
+      this.askConfirm({
+        title: "¿Reiniciar el partido?",
+        message: "Se perderá el marcador actual, pero tus récords guardados se mantienen.",
+        label: "Sí, reiniciar",
+        onConfirm: () => {
+          this.ui.pauseScreen.hidden = true;
+          this.startMatch();
+        },
+      });
+    });
+    $("#exitButton").addEventListener("click", () => {
+      this.askConfirm({
+        title: "¿Salir al menú?",
+        message: "El partido actual no se guardará en el registro.",
+        label: "Sí, salir",
+        onConfirm: () => this.returnToMenu(),
+      });
+    });
+    $("#rematchButton").addEventListener("click", () => this.startMatch());
+    $("#changeRivalButton").addEventListener("click", () => this.returnToMenu());
+    $("#clearRecords").addEventListener("click", () => {
+      if (!this.db.matches.length) return;
+      this.askConfirm({
+        title: "¿Borrar el historial?",
+        message: "Se eliminarán todos los marcadores y el récord de rally de este dispositivo.",
+        label: "Sí, borrar todo",
+        onConfirm: () => {
+          this.db.matches = [];
+          this.db.bestRally = 0;
+          this.saveDatabase();
+          this.renderRecords();
+          $("#historyTitle").focus();
+        },
+      });
+    });
+    this.ui.confirmNo.addEventListener("click", () => this.closeConfirm(false));
+    this.ui.confirmYes.addEventListener("click", () => this.closeConfirm(true));
+
+    this.ui.soundButton.addEventListener("click", () => {
+      this.db.muted = !this.db.muted;
+      this.saveDatabase();
+      this.updateSoundButton();
+      if (!this.db.muted) {
+        this.initAudio();
+        this.playSound("select");
+      }
+    });
+
+    this.ui.mobileHit.addEventListener("click", (event) => {
+      event.preventDefault();
+      this.initAudio();
+      this.primaryAction();
+    });
+
+    this.canvas.addEventListener("pointermove", (event) => {
+      this.updatePointerTarget(event);
+      if (event.pointerType === "touch" && this.input.pointerId === event.pointerId) {
+        event.preventDefault();
+      }
+    });
+
+    this.canvas.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      this.initAudio();
+      this.updatePointerTarget(event);
+      if (event.pointerType === "touch") {
+        this.input.pointerId = event.pointerId;
+        this.input.touchStarted = performance.now();
+        this.input.touchX = event.clientX;
+        this.input.touchY = event.clientY;
+        this.canvas.setPointerCapture(event.pointerId);
+      } else {
+        this.primaryAction();
+      }
+    });
+
+    this.canvas.addEventListener("pointerup", (event) => {
+      if (event.pointerType !== "touch" || this.input.pointerId !== event.pointerId) return;
+      const travel = Math.hypot(event.clientX - this.input.touchX, event.clientY - this.input.touchY);
+      const duration = performance.now() - this.input.touchStarted;
+      this.updatePointerTarget(event);
+      if (travel < 18 && duration < 300) this.primaryAction();
+      this.input.pointerId = null;
+      if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+    });
+
+    this.canvas.addEventListener("pointercancel", () => {
+      this.input.pointerId = null;
+    });
+    this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    window.addEventListener("keydown", (event) => {
+      if (event.code === "Tab") {
+        this.trapModalFocus(event);
+        return;
+      }
+
+      if (event.code === "Escape" && !this.ui.confirmScreen.hidden) {
+        event.preventDefault();
+        this.closeConfirm(false);
+        return;
+      }
+
+      if (!this.ui.confirmScreen.hidden) return;
+
+      if (event.code === "Escape" && this.state === "gameover") {
+        event.preventDefault();
+        this.returnToMenu();
+        return;
+      }
+
+      const modalOpen = !this.ui.pauseScreen.hidden || !this.ui.endScreen.hidden;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(event.code)) {
+        if (this.state !== "menu" && !modalOpen) event.preventDefault();
+      }
+      this.keys.add(event.code);
+
+      if (event.code === "Space" && !event.repeat && !modalOpen && this.state !== "menu") {
+        this.initAudio();
+        this.primaryAction();
+      }
+      if ((event.code === "Escape" || event.code === "KeyP") && !event.repeat) {
+        if (this.state === "paused") this.resumeGame();
+        else if (["playing", "serve", "point"].includes(this.state)) this.pauseGame();
+      }
+      const isTyping = event.target instanceof HTMLElement
+        && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName);
+      if (event.code === "KeyM" && !event.repeat && !isTyping) {
+        this.ui.soundButton.click();
+      }
+    });
+
+    window.addEventListener("keyup", (event) => this.keys.delete(event.code));
+    window.addEventListener("blur", () => this.keys.clear());
+    window.addEventListener("resize", () => this.onResize());
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && ["playing", "serve", "point"].includes(this.state)) {
+        this.pauseGame();
+      }
+    });
+
+    window.addEventListener("beforeunload", (event) => {
+      if (["playing", "serve", "point", "paused"].includes(this.state)) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+  }
+
+  validateNickname() {
+    const nickname = this.ui.nickname.value.trim().replace(/\s+/g, " ");
+    let message = "";
+    if ([...nickname].length < 2) {
+      message = "Escribe al menos 2 caracteres para entrar.";
+    } else if (!/^[\p{L}\p{N} _.-]+$/u.test(nickname)) {
+      message = "Usa letras, números, espacios, puntos o guiones.";
+    }
+
+    if (message) {
+      this.ui.nicknameError.textContent = message;
+      this.ui.nickname.setAttribute("aria-invalid", "true");
+      this.ui.nickname.focus();
+      return null;
+    }
+
+    this.ui.nickname.value = nickname;
+    this.ui.nickname.removeAttribute("aria-invalid");
+    this.ui.nicknameError.textContent = "";
+    return nickname;
+  }
+
+  setupBot(botKey) {
+    const bot = BOT_STYLES[botKey] || BOT_STYLES.guardian;
+    this.selectedBot = botKey;
+    document.documentElement.style.setProperty("--bot-accent", bot.cssColor);
+    this.ui.botName.textContent = bot.name;
+    this.ui.botStyle.textContent = bot.styleName;
+
+    if (this.bot) {
+      for (const material of this.bot.paddle.userData.faceMaterials) {
+        material.color.setHex(0x242331);
+        material.emissive.setHex(bot.color);
+        material.emissiveIntensity = 0.1;
+      }
+      this.bot.paddle.userData.rimMaterial.color.setHex(bot.color);
+      this.bot.paddle.userData.rimMaterial.emissive.setHex(bot.color);
+      this.bot.paddle.userData.rimMaterial.emissiveIntensity = 0.9;
+      this.ringMaterial.color.setHex(bot.color);
+      if (this.botGlow) this.botGlow.material.color.setHex(bot.color);
+    }
+  }
+
+  startMatch() {
+    const botKey = document.querySelector("input[name='botStyle']:checked")?.value || this.selectedBot;
+    this.db.botKey = botKey;
+    this.saveDatabase();
+    this.config = {
+      nickname: this.ui.nickname.value.trim() || this.config.nickname || "Jugador",
+      botKey,
+      bot: BOT_STYLES[botKey],
+    };
+    this.setupBot(botKey);
+    this.scores = { player: 0, bot: 0 };
+    this.matchStats = { bestRally: 0, pointsWon: 0 };
+    this.currentRally = 0;
+    this.bot.x = 0;
+    this.bot.y = 0.9;
+    this.bot.targetX = 0;
+    this.bot.targetY = 0.9;
+    this.velocity.set(0, 0, 0);
+    this.ballCurve = 0;
+
+    this.input.targetX = 0;
+    this.input.targetY = 0.72;
+    this.player.x = 0;
+    this.player.y = 0.72;
+    this.player.paddle.position.set(0, 0.72, TABLE.playerZ);
+
+    this.ui.playerName.textContent = this.config.nickname;
+    this.ui.botName.textContent = this.config.bot.name;
+    this.ui.menu.hidden = true;
+    this.ui.skipLink.hidden = true;
+    this.ui.endScreen.hidden = true;
+    this.ui.pauseScreen.hidden = true;
+    this.ui.hud.hidden = false;
+    this.ui.mobileHit.hidden = false;
+    this.ui.mobileHint.hidden = false;
+    this.canvas.inert = false;
+    this.ui.hud.inert = false;
+    this.ball.visible = true;
+    this.updateScoreboard();
+    this.prepareServe();
+    this.resumeAudio();
+    requestAnimationFrame(() => this.canvas.focus({ preventScroll: true }));
+  }
+
+  returnToMenu() {
+    this.state = "menu";
+    this.lastHitter = null;
+    this.velocity.set(0, 0, 0);
+    this.ball.visible = false;
+    this.ui.menu.hidden = false;
+    this.ui.skipLink.hidden = false;
+    this.ui.hud.hidden = true;
+    this.ui.pauseScreen.hidden = true;
+    this.ui.endScreen.hidden = true;
+    this.ui.servePrompt.hidden = true;
+    this.ui.pointToast.hidden = true;
+    this.ui.mobileHit.hidden = true;
+    this.ui.mobileHint.hidden = true;
+    this.trailMeshes.forEach((mesh) => { mesh.visible = false; });
+    this.canvas.inert = false;
+    this.ui.hud.inert = false;
+    this.renderRecords();
+    requestAnimationFrame(() => this.ui.nickname.focus());
+  }
+
+  prepareServe() {
+    this.state = "serve";
+    this.lastHitter = null;
+    this.validBounce = false;
+    this.bounceSide = null;
+    this.ballCurve = 0;
+    this.currentRally = 0;
+    this.velocity.set(0, 0, 0);
+    this.bot.attempted = false;
+    this.ball.visible = true;
+    this.ui.rally.textContent = "Rally 0";
+    this.ui.pointToast.hidden = true;
+    this.ui.servePrompt.hidden = false;
+    this.ui.servePromptText.textContent = "Haz clic o pulsa espacio para sacar";
+    this.ui.mobileHit.textContent = "Sacar";
+    this.ui.mobileHit.setAttribute("aria-label", "Sacar la bola");
+    this.attachBallToPaddle();
+    this.resetTrail();
+  }
+
+  attachBallToPaddle() {
+    this.ball.position.set(
+      this.player.paddle.position.x + 0.16,
+      this.player.paddle.position.y + 0.24,
+      TABLE.playerZ - 0.32,
+    );
+  }
+
+  serve() {
+    if (this.state !== "serve") return;
+    this.state = "playing";
+    this.ui.servePrompt.hidden = true;
+    this.ui.mobileHit.textContent = "Golpear";
+    this.ui.mobileHit.setAttribute("aria-label", "Golpear la bola");
+    this.attachBallToPaddle();
+    this.lastHitter = "player";
+    this.validBounce = false;
+    this.currentRally = 1;
+    this.matchStats.bestRally = Math.max(this.matchStats.bestRally, 1);
+    this.ui.rally.textContent = "Rally 1";
+    this.bot.attempted = false;
+    this.bot.errorOffset = randomNormal() * this.config.bot.error;
+    this.launchBall(
+      new THREE.Vector3(random(-0.65, 0.65), TABLE.ballRadius, random(-1.7, -0.8)),
+      random(0.8, 0.9),
+    );
+    this.setTrailColor(this.config.bot.color);
+    this.playSound("serve");
+  }
+
+  primaryAction() {
+    if (this.state === "serve") {
+      this.serve();
+    } else if (this.state === "playing") {
+      this.swing();
+    }
+  }
+
+  swing() {
+    const now = performance.now();
+    if (now < this.player.nextSwingAt) return;
+    this.player.swingAge = 0;
+    this.player.swingUntil = now + 300;
+    this.player.nextSwingAt = now + 390;
+    this.playSound("swing");
+  }
+
+  updatePointerTarget(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.pointer.set(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    if (this.raycaster.ray.intersectPlane(this.pointerPlane, this.pointerHit)) {
+      this.input.targetX = clamp(this.pointerHit.x, -1.48, 1.48);
+      this.input.targetY = clamp(this.pointerHit.y, 0.26, 1.5);
+    }
+  }
+
+  updatePlayer(dt) {
+    const keyboardSpeed = 1.9 * dt;
+    if (this.keys.has("ArrowLeft") || this.keys.has("KeyA")) this.input.targetX -= keyboardSpeed;
+    if (this.keys.has("ArrowRight") || this.keys.has("KeyD")) this.input.targetX += keyboardSpeed;
+    if (this.keys.has("ArrowUp") || this.keys.has("KeyW")) this.input.targetY += keyboardSpeed;
+    if (this.keys.has("ArrowDown") || this.keys.has("KeyS")) this.input.targetY -= keyboardSpeed;
+    this.input.targetX = clamp(this.input.targetX, -1.48, 1.48);
+    this.input.targetY = clamp(this.input.targetY, 0.26, 1.5);
+
+    this.player.x = damp(this.player.x, this.input.targetX, 16, dt);
+    this.player.y = damp(this.player.y, this.input.targetY, 16, dt);
+    this.player.swingAge += dt;
+
+    const swingProgress = clamp(this.player.swingAge / 0.28, 0, 1);
+    const swingOffset = this.player.swingAge < 0.28 ? Math.sin(swingProgress * Math.PI) * 0.17 : 0;
+    this.player.paddle.position.set(
+      this.player.x,
+      this.player.y,
+      TABLE.playerZ - swingOffset,
+    );
+    this.player.paddle.rotation.x = -swingOffset * 0.7;
+    this.player.paddle.rotation.z = clamp((this.input.targetX - this.player.x) * -0.12, -0.13, 0.13);
+
+    if (this.state === "serve") this.attachBallToPaddle();
+  }
+
+  updateBot(dt, time) {
+    const style = this.config.bot;
+    let targetX = Math.sin(time * 0.72) * style.idleRange * 0.45;
+    let targetY = 0.9 + Math.sin(time * 1.25) * 0.07;
+
+    if (this.state === "playing" && this.lastHitter === "player" && this.velocity.z < -0.05) {
+      const timeToPlane = (TABLE.botZ - this.ball.position.z) / this.velocity.z;
+      if (timeToPlane > 0 && timeToPlane < 2) {
+        const predictedX = this.ball.position.x + this.velocity.x * timeToPlane;
+        const predictedY = this.ball.position.y + this.velocity.y * timeToPlane
+          - 0.5 * TABLE.gravity * timeToPlane * timeToPlane;
+        targetX = clamp(predictedX + this.bot.errorOffset, -1.47, 1.47);
+        targetY = clamp(predictedY + 0.08, 0.38, 1.45);
+      }
+    }
+
+    const chaosPulse = this.selectedBot === "nexus" ? 1 + Math.sin(time * 4.2) * 0.12 : 1;
+    this.bot.targetX = targetX;
+    this.bot.targetY = targetY;
+    this.bot.x = moveTowards(this.bot.x, targetX, style.speed * chaosPulse * dt);
+    this.bot.y = moveTowards(this.bot.y, targetY, style.speed * 0.72 * dt);
+    this.bot.swingAge += dt;
+
+    const swingOffset = this.bot.swingAge < 0.3
+      ? Math.sin(clamp(this.bot.swingAge / 0.3, 0, 1) * Math.PI) * 0.2
+      : 0;
+    this.bot.paddle.position.set(
+      this.bot.x,
+      this.bot.y + (this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.025),
+      TABLE.botZ + swingOffset,
+    );
+    this.bot.paddle.rotation.z = Math.sin(time * 1.4) * 0.035;
+    this.bot.paddle.rotation.x = -0.06 + swingOffset * 0.45;
+
+    if (this.botGlow) {
+      this.botGlow.position.set(
+        this.bot.paddle.position.x,
+        this.bot.paddle.position.y + 0.02,
+        this.bot.paddle.position.z + 0.03,
+      );
+      this.botGlow.material.opacity = 0.34 + Math.sin(time * 2.2) * 0.07;
+    }
+  }
+
+  launchBall(target, duration) {
+    const from = this.ball.position;
+    this.velocity.set(
+      (target.x - from.x) / duration,
+      (target.y - from.y + 0.5 * TABLE.gravity * duration * duration) / duration,
+      (target.z - from.z) / duration,
+    );
+  }
+
+  registerHit(hitter) {
+    this.currentRally += 1;
+    this.matchStats.bestRally = Math.max(this.matchStats.bestRally, this.currentRally);
+    this.ui.rally.textContent = `Rally ${this.currentRally}`;
+    this.bot.attempted = false;
+    this.playSound(hitter === "player" ? "playerHit" : "botHit");
+  }
+
+  playerReturn(quality, offsetX) {
+    const contactX = this.ball.position.x;
+    const contactY = this.ball.position.y;
+    this.ball.position.set(contactX, contactY, TABLE.playerZ - 0.075);
+
+    const direction = Math.sign(this.player.x) || (Math.random() < 0.5 ? -1 : 1);
+    let targetX;
+    let targetZ;
+    let duration;
+
+    if (quality === "block") {
+      targetX = clamp(this.player.x * 0.35 + random(-0.28, 0.28), -0.8, 0.8);
+      targetZ = random(-1.35, -0.65);
+      duration = random(0.96, 1.08);
+    } else {
+      const aggression = quality === "perfect" ? 1 : 0.72;
+      targetX = clamp(
+        this.player.x * 0.72 * aggression - offsetX * 1.25 + direction * random(0.03, 0.2),
+        -1.36,
+        1.36,
+      );
+      targetZ = quality === "perfect" ? random(-1.98, -1.55) : random(-1.82, -0.85);
+      duration = quality === "perfect" ? random(0.61, 0.68) : random(0.7, 0.8);
+    }
+
+    this.lastHitter = "player";
+    this.validBounce = false;
+    this.bounceSide = null;
+    this.ballCurve = 0;
+    this.launchBall(new THREE.Vector3(targetX, TABLE.ballRadius, targetZ), duration);
+    this.bot.errorOffset = randomNormal() * this.config.bot.error;
+    if (Math.random() < this.config.bot.missChance) {
+      this.bot.errorOffset += (Math.random() < 0.5 ? -1 : 1) * random(0.35, 0.72);
+    }
+
+    this.registerHit("player");
+    this.setTrailColor(0xceff5a);
+    this.cameraKick = quality === "perfect" ? 0.055 : 0.028;
+    this.showHitFeedback(quality === "perfect" ? "¡Perfecto!" : quality === "block" ? "Bloqueo" : "Buen golpe");
+    if (quality === "perfect") this.playSound("perfect");
+  }
+
+  botReturn() {
+    const style = this.config.bot;
+    const botKey = this.config.botKey;
+    const contactX = this.ball.position.x;
+    const contactY = this.ball.position.y;
+    this.ball.position.set(contactX, contactY, TABLE.botZ + 0.075);
+
+    let targetX;
+    let targetZ;
+    let duration;
+    this.ballCurve = 0;
+
+    if (botKey === "guardian") {
+      targetX = clamp(this.player.x * 0.28 + random(-0.82, 0.82), -1.1, 1.1);
+      targetZ = random(0.7, 1.78);
+      duration = random(0.88, 1.02);
+    } else if (botKey === "viper") {
+      const awayFromPlayer = -Math.sign(this.player.x || random(-1, 1));
+      targetX = clamp(awayFromPlayer * random(0.7, 1.32) + random(-0.16, 0.16), -1.37, 1.37);
+      targetZ = random(1.35, 1.98);
+      duration = random(0.57, 0.67);
+    } else {
+      targetX = random(-1.36, 1.36);
+      targetZ = random(0.62, 1.96);
+      duration = random(0.63, 0.96);
+      this.ballCurve = random(-0.72, 0.72);
+    }
+
+    this.lastHitter = "bot";
+    this.validBounce = false;
+    this.bounceSide = null;
+    this.bot.swingAge = 0;
+    this.launchBall(new THREE.Vector3(targetX, TABLE.ballRadius, targetZ), duration);
+    this.registerHit("bot");
+    this.setTrailColor(style.color);
+  }
+
+  physicsStep(dt, now) {
+    const previous = this.tempVector.set(
+      this.ball.position.x,
+      this.ball.position.y,
+      this.ball.position.z,
+    );
+
+    if (this.ballCurve) {
+      this.velocity.x += this.ballCurve * dt;
+      this.ballCurve = damp(this.ballCurve, 0, 0.7, dt);
+    }
+    this.velocity.y -= TABLE.gravity * dt;
+    this.ball.position.addScaledVector(this.velocity, dt);
+
+    if (previous.z * this.ball.position.z <= 0 && Math.abs(previous.z - this.ball.position.z) > 0.0001) {
+      const t = -previous.z / (this.ball.position.z - previous.z);
+      const netY = THREE.MathUtils.lerp(previous.y, this.ball.position.y, t);
+      if (netY < TABLE.netHeight + TABLE.ballRadius * 0.55) {
+        const winner = this.lastHitter === "player" ? "bot" : "player";
+        this.ball.position.y = Math.max(TABLE.ballRadius, netY);
+        this.awardPoint(winner, this.lastHitter === "player" ? "La red detuvo tu ataque" : "El fantasma besó la red");
+        return;
+      }
+    }
+
+    const crossedGround = this.velocity.y < 0
+      && previous.y > TABLE.ballRadius
+      && this.ball.position.y <= TABLE.ballRadius;
+
+    if (crossedGround) {
+      const t = (previous.y - TABLE.ballRadius) / (previous.y - this.ball.position.y);
+      const bounceX = THREE.MathUtils.lerp(previous.x, this.ball.position.x, t);
+      const bounceZ = THREE.MathUtils.lerp(previous.z, this.ball.position.z, t);
+      const onTable = Math.abs(bounceX) <= TABLE.width / 2
+        && Math.abs(bounceZ) <= TABLE.length / 2;
+
+      if (!onTable) {
+        this.ball.position.set(bounceX, TABLE.ballRadius, bounceZ);
+        const winner = this.validBounce ? this.lastHitter : (this.lastHitter === "player" ? "bot" : "player");
+        const reason = this.validBounce
+          ? (this.lastHitter === "player" ? "El fantasma no llegó" : "Devolución fuera de tu alcance")
+          : (this.lastHitter === "player" ? "Tu tiro se marchó largo" : "El fantasma falló el tiro");
+        this.awardPoint(winner, reason);
+        return;
+      }
+
+      const side = bounceZ < 0 ? "bot" : "player";
+      const expectedSide = this.lastHitter === "player" ? "bot" : "player";
+      this.ball.position.set(bounceX, TABLE.ballRadius, bounceZ);
+
+      if (side !== expectedSide) {
+        const winner = this.lastHitter === "player" ? "bot" : "player";
+        this.awardPoint(winner, this.lastHitter === "player" ? "El rebote cayó en tu campo" : "Nébula perdió la medida");
+        return;
+      }
+
+      if (this.validBounce) {
+        this.awardPoint(
+          this.lastHitter,
+          this.lastHitter === "player" ? "Dos rebotes: el punto es tuyo" : "Dos rebotes en tu campo",
+        );
+        return;
+      }
+
+      this.validBounce = true;
+      this.bounceSide = side;
+      this.velocity.y = Math.abs(this.velocity.y) * 0.76;
+      this.playSound("bounce");
+    }
+
+    if (
+      this.lastHitter === "player"
+      && this.validBounce
+      && this.bounceSide === "bot"
+      && !this.bot.attempted
+      && this.velocity.z < 0
+      && previous.z > TABLE.botZ
+      && this.ball.position.z <= TABLE.botZ
+    ) {
+      this.bot.attempted = true;
+      this.bot.swingAge = 0;
+      const t = (previous.z - TABLE.botZ) / (previous.z - this.ball.position.z);
+      const hitX = THREE.MathUtils.lerp(previous.x, this.ball.position.x, t);
+      const hitY = THREE.MathUtils.lerp(previous.y, this.ball.position.y, t);
+      const withinReach = Math.abs(hitX - this.bot.x) <= this.config.bot.reach
+        && Math.abs(hitY - this.bot.y) <= 0.5;
+      if (withinReach && Math.random() > this.config.bot.missChance * 0.45) {
+        this.ball.position.set(hitX, hitY, TABLE.botZ + 0.07);
+        this.botReturn();
+        return;
+      }
+    }
+
+    if (
+      this.lastHitter === "bot"
+      && this.validBounce
+      && this.bounceSide === "player"
+      && this.velocity.z > 0
+      && previous.z < TABLE.playerZ
+      && this.ball.position.z >= TABLE.playerZ
+    ) {
+      const t = (TABLE.playerZ - previous.z) / (this.ball.position.z - previous.z);
+      const hitX = THREE.MathUtils.lerp(previous.x, this.ball.position.x, t);
+      const hitY = THREE.MathUtils.lerp(previous.y, this.ball.position.y, t);
+      const distance = Math.hypot(hitX - this.player.x, hitY - this.player.y);
+      this.ball.position.set(hitX, hitY, TABLE.playerZ);
+
+      if (distance < 0.56 && now <= this.player.swingUntil) {
+        const timing = 1 - clamp(Math.abs(now - (this.player.swingUntil - 190)) / 190, 0, 1);
+        const quality = distance < 0.24 && timing > 0.45 ? "perfect" : "good";
+        this.playerReturn(quality, hitX - this.player.x);
+        return;
+      }
+
+      if (distance < 0.28) {
+        this.playerReturn("block", hitX - this.player.x);
+        return;
+      }
+    }
+
+    if (
+      Math.abs(this.ball.position.x) > 5.5
+      || Math.abs(this.ball.position.z) > 6
+      || this.ball.position.y < -1.25
+    ) {
+      const winner = this.validBounce ? this.lastHitter : (this.lastHitter === "player" ? "bot" : "player");
+      this.awardPoint(winner, winner === "player" ? "El fantasma perdió la bola" : "La bola quedó fuera de alcance");
+    }
+  }
+
+  updateBall(dt) {
+    const now = performance.now();
+    const steps = Math.max(1, Math.ceil(dt / 0.011));
+    const step = dt / steps;
+    for (let i = 0; i < steps; i += 1) {
+      this.physicsStep(step, now);
+      if (this.state !== "playing") break;
+    }
+    this.ball.rotation.x += this.velocity.z * dt * 1.8;
+    this.ball.rotation.z -= this.velocity.x * dt * 1.8;
+  }
+
+  awardPoint(winner, reason) {
+    if (this.state !== "playing") return;
+    this.state = "point";
+    this.scores[winner] += 1;
+    if (winner === "player") this.matchStats.pointsWon += 1;
+    this.velocity.set(0, 0, 0);
+    this.ballCurve = 0;
+    this.pointResetAt = performance.now() + 1550;
+    this.ui.servePrompt.hidden = true;
+    this.ui.mobileHit.textContent = "Golpear";
+    this.updateScoreboard();
+
+    this.ui.pointEyebrow.textContent = winner === "player" ? "Punto para ti" : `Punto de ${this.config.bot.name}`;
+    this.ui.pointTitle.textContent = reason;
+    this.ui.pointToast.classList.toggle("point-toast--lost", winner === "bot");
+    this.ui.pointToast.hidden = true;
+    requestAnimationFrame(() => {
+      if (this.state === "point") this.ui.pointToast.hidden = false;
+    });
+
+    this.playSound(winner === "player" ? "pointWin" : "pointLose");
+    if (navigator.vibrate) navigator.vibrate(winner === "player" ? 24 : [18, 35, 18]);
+  }
+
+  isMatchOver() {
+    const { player, bot } = this.scores;
+    return (player >= WINNING_SCORE || bot >= WINNING_SCORE) && Math.abs(player - bot) >= 2;
+  }
+
+  finishMatch() {
+    this.state = "gameover";
+    const won = this.scores.player > this.scores.bot;
+    const previousBest = this.db.bestRally || 0;
+    const record = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      date: new Date().toISOString(),
+      name: this.config.nickname,
+      bot: this.config.bot.name,
+      botKey: this.config.botKey,
+      playerScore: this.scores.player,
+      botScore: this.scores.bot,
+      won,
+      bestRally: this.matchStats.bestRally,
+    };
+
+    this.db.matches.unshift(record);
+    this.db.matches = this.db.matches.slice(0, 30);
+    this.db.bestRally = Math.max(previousBest, this.matchStats.bestRally);
+    this.saveDatabase();
+
+    this.ui.endEyebrow.textContent = won ? "Victoria" : "Fin del partido";
+    this.ui.endTitle.textContent = won ? "¡La mesa es tuya!" : "El fantasma se llevó esta";
+    this.ui.endSummary.textContent = won
+      ? `${this.config.nickname}, has derrotado a ${this.config.bot.name}. La revancha ya tiene fecha.`
+      : `${this.config.nickname}, ${this.config.bot.name} ganó esta vez. Ajusta el timing y vuelve a intentarlo.`;
+    this.ui.finalPlayerScore.textContent = this.scores.player;
+    this.ui.finalBotScore.textContent = this.scores.bot;
+    this.ui.endBestRally.textContent = this.matchStats.bestRally;
+    this.ui.endPointsWon.textContent = this.scores.player;
+    this.ui.endBotStyle.textContent = this.config.bot.styleName;
+    this.ui.newRecord.hidden = !(this.matchStats.bestRally > previousBest && this.matchStats.bestRally > 1);
+    this.ui.pointToast.hidden = true;
+    this.ui.servePrompt.hidden = true;
+    this.ui.mobileHit.hidden = true;
+    this.ui.mobileHint.hidden = true;
+    this.canvas.inert = true;
+    this.ui.hud.inert = true;
+    this.ui.endScreen.hidden = false;
+    this.playSound(won ? "matchWin" : "matchLose");
+    requestAnimationFrame(() => $("#rematchButton").focus());
+  }
+
+  updateScoreboard() {
+    this.ui.playerScore.textContent = this.scores.player;
+    this.ui.botScore.textContent = this.scores.bot;
+  }
+
+  pauseGame() {
+    if (!["playing", "serve", "point"].includes(this.state)) return;
+    this.pausedFrom = this.state;
+    this.state = "paused";
+    this.ui.pauseScreen.hidden = false;
+    this.ui.mobileHit.hidden = true;
+    this.ui.mobileHint.hidden = true;
+    this.canvas.inert = true;
+    this.ui.hud.inert = true;
+    requestAnimationFrame(() => $("#resumeButton").focus());
+  }
+
+  resumeGame() {
+    if (this.state !== "paused") return;
+    this.state = this.pausedFrom;
+    this.ui.pauseScreen.hidden = true;
+    this.ui.mobileHit.hidden = false;
+    this.ui.mobileHint.hidden = false;
+    this.canvas.inert = false;
+    this.ui.hud.inert = false;
+    this.resumeAudio();
+    this.canvas.focus({ preventScroll: true });
+  }
+
+  askConfirm({ title, message, label, onConfirm }) {
+    this.pendingConfirm = {
+      onConfirm,
+      returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    };
+    this.ui.confirmTitle.textContent = title;
+    this.ui.confirmMessage.textContent = message;
+    this.ui.confirmYes.textContent = label;
+    this.confirmBackground = [this.ui.menu, this.ui.pauseScreen, this.ui.endScreen]
+      .filter((element) => !element.hidden);
+    this.confirmBackground.forEach((element) => { element.inert = true; });
+    this.ui.confirmScreen.hidden = false;
+    requestAnimationFrame(() => this.ui.confirmYes.focus());
+  }
+
+  closeConfirm(confirmed) {
+    if (this.ui.confirmScreen.hidden) return;
+    const pending = this.pendingConfirm;
+    this.pendingConfirm = null;
+    this.ui.confirmScreen.hidden = true;
+    this.confirmBackground.forEach((element) => { element.inert = false; });
+    this.confirmBackground = [];
+
+    if (confirmed && pending) {
+      pending.onConfirm();
+    } else if (pending?.returnFocus && document.contains(pending.returnFocus)) {
+      pending.returnFocus.focus();
+    }
+  }
+
+  trapModalFocus(event) {
+    const modal = !this.ui.confirmScreen.hidden
+      ? this.ui.confirmScreen
+      : !this.ui.pauseScreen.hidden
+        ? this.ui.pauseScreen
+        : !this.ui.endScreen.hidden
+          ? this.ui.endScreen
+          : null;
+    if (!modal) return;
+
+    const focusable = [...modal.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")]
+      .filter((element) => !element.disabled && element.getClientRects().length > 0);
+    if (!focusable.length) return;
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    } else if (!modal.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  updateTrail() {
+    const active = this.ball.visible && ["playing", "serve"].includes(this.state);
+    if (active) {
+      for (let i = this.trail.length - 1; i > 0; i -= 1) {
+        this.trail[i].copy(this.trail[i - 1]);
+      }
+      this.trail[0].copy(this.ball.position);
+    }
+    this.trailMeshes.forEach((mesh, index) => {
+      mesh.visible = active && this.state === "playing";
+      if (mesh.visible) {
+        mesh.position.copy(this.trail[index]);
+        const scale = 1 - index / 16;
+        mesh.scale.setScalar(scale);
+      }
+    });
+  }
+
+  resetTrail() {
+    this.trail.forEach((position) => position.copy(this.ball.position));
+    this.trailMeshes.forEach((mesh) => { mesh.visible = false; });
+  }
+
+  setTrailColor(color) {
+    this.trailMeshes.forEach((mesh) => mesh.material.color.setHex(color));
+  }
+
+  showHitFeedback(text) {
+    this.ui.hitFeedback.textContent = text;
+    this.ui.hitFeedback.classList.remove("is-visible");
+    void this.ui.hitFeedback.offsetWidth;
+    this.ui.hitFeedback.classList.add("is-visible");
+  }
+
+  renderRecords() {
+    const matches = this.db.matches;
+    const wins = matches.filter((match) => match.won).length;
+    this.ui.totalWins.textContent = wins;
+    this.ui.totalMatches.textContent = matches.length;
+    this.ui.bestRally.textContent = this.db.bestRally || 0;
+    this.ui.clearRecords.disabled = matches.length === 0;
+    this.ui.history.replaceChildren();
+
+    if (!matches.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty-history";
+      empty.textContent = "Tu primer marcador aparecerá aquí.";
+      this.ui.history.append(empty);
+      return;
+    }
+
+    matches.slice(0, 5).forEach((match) => {
+      const item = document.createElement("li");
+      item.className = "match-item";
+
+      const result = document.createElement("span");
+      result.className = `result-mark${match.won ? "" : " result-mark--loss"}`;
+      result.textContent = match.won ? "V" : "D";
+
+      const info = document.createElement("span");
+      info.className = "match-info";
+      const name = document.createElement("strong");
+      name.textContent = String(match.name || "Jugador");
+      const detail = document.createElement("small");
+      const date = new Date(match.date);
+      const validDate = Number.isNaN(date.getTime()) ? "" : dateFormatter.format(date);
+      detail.textContent = `vs ${match.bot || "Fantasma"} · ${validDate}`;
+      info.append(name, detail);
+
+      const score = document.createElement("span");
+      score.className = "match-score";
+      score.textContent = `${Number(match.playerScore) || 0}–${Number(match.botScore) || 0}`;
+
+      item.append(result, info, score);
+      this.ui.history.append(item);
+    });
+  }
+
+  saveDatabase() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.db));
+    } catch {
+      // The game remains fully playable when storage is blocked.
+    }
+  }
+
+  initAudio() {
+    if (this.audioContext) return;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    try {
+      this.audioContext = new AudioContext();
+      this.masterGain = this.audioContext.createGain();
+      this.masterGain.gain.value = 0.42;
+      this.masterGain.connect(this.audioContext.destination);
+    } catch {
+      this.audioContext = null;
+    }
+  }
+
+  resumeAudio() {
+    if (this.audioContext?.state === "suspended") this.audioContext.resume().catch(() => {});
+  }
+
+  tone(startFrequency, duration, type = "sine", volume = 0.08, endFrequency = startFrequency, delay = 0) {
+    if (this.db.muted || !this.audioContext || !this.masterGain) return;
+    const context = this.audioContext;
+    const start = context.currentTime + delay;
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(Math.max(30, startFrequency), start);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(30, endFrequency), start + duration);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume, start + Math.min(0.012, duration / 3));
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    oscillator.connect(gain);
+    gain.connect(this.masterGain);
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.02);
+  }
+
+  playSound(name) {
+    if (this.db.muted || !this.audioContext) return;
+    switch (name) {
+      case "select":
+        this.tone(430, 0.07, "sine", 0.035, 570);
+        break;
+      case "serve":
+        this.tone(230, 0.11, "triangle", 0.11, 420);
+        break;
+      case "swing":
+        this.tone(150, 0.07, "sine", 0.022, 90);
+        break;
+      case "playerHit":
+        this.tone(190, 0.09, "triangle", 0.13, 95);
+        this.tone(620, 0.055, "sine", 0.04, 360);
+        break;
+      case "botHit":
+        this.tone(155, 0.1, "triangle", 0.11, 80);
+        break;
+      case "perfect":
+        this.tone(740, 0.13, "sine", 0.055, 1040, 0.02);
+        break;
+      case "bounce":
+        this.tone(440, 0.045, "sine", 0.04, 310);
+        break;
+      case "pointWin":
+        this.tone(440, 0.18, "sine", 0.07, 620);
+        this.tone(660, 0.22, "sine", 0.06, 880, 0.1);
+        break;
+      case "pointLose":
+        this.tone(230, 0.22, "triangle", 0.06, 130);
+        break;
+      case "matchWin":
+        [440, 554, 660, 880].forEach((note, index) => {
+          this.tone(note, 0.34, "sine", 0.065, note * 1.02, index * 0.11);
+        });
+        break;
+      case "matchLose":
+        this.tone(300, 0.45, "triangle", 0.06, 140);
+        this.tone(210, 0.45, "sine", 0.04, 105, 0.15);
+        break;
+      default:
+        break;
+    }
+  }
+
+  updateSoundButton() {
+    const muted = this.db.muted;
+    this.ui.soundButton.setAttribute("aria-label", muted ? "Activar sonido" : "Silenciar sonido");
+    this.ui.soundButton.querySelector(".sound-on").hidden = muted;
+    this.ui.soundButton.querySelector(".sound-off").hidden = !muted;
+  }
+
+  onResize() {
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  updateCamera(dt, time) {
+    const sway = this.reducedMotion ? 0 : Math.sin(time * 0.6) * 0.008;
+    this.cameraKick = damp(this.cameraKick, 0, 10, dt);
+    this.camera.position.set(
+      this.player.x * 0.04,
+      1.6 + sway + this.cameraKick,
+      3.8,
+    );
+    this.cameraTarget.set(this.player.x * 0.02, 0.5 + this.cameraKick * 0.4, -1.4);
+    this.camera.lookAt(this.cameraTarget);
+  }
+
+  animate() {
+    this.timer.update();
+    const dt = Math.min(this.timer.getDelta(), 0.1);
+    this.elapsed += dt;
+    const time = this.elapsed;
+
+    if (["playing", "serve", "point"].includes(this.state)) {
+      this.updatePlayer(dt);
+    }
+    if (["playing", "serve", "point", "menu"].includes(this.state)) {
+      this.updateBot(dt, time);
+    }
+
+    if (this.state === "playing") {
+      this.updateBall(dt);
+    } else if (this.state === "point" && performance.now() >= this.pointResetAt) {
+      if (this.isMatchOver()) this.finishMatch();
+      else this.prepareServe();
+    } else if (this.state === "menu") {
+      this.bot.paddle.visible = true;
+    }
+
+    this.updateTrail();
+    this.updateCamera(dt, time);
+    if (!this.reducedMotion) {
+      this.dust.rotation.y += dt * 0.004;
+      this.arenaRing.rotation.z += dt * 0.018;
+      this.outerRing.rotation.z -= dt * 0.011;
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+}
+
+const game = new NeonPingPong();
+if (new URLSearchParams(window.location.search).has("debug")) {
+  window.__neon = game;
+}

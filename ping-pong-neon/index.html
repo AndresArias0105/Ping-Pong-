@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b12" />
+    <meta
+      name="description"
+      content="Ping Pong Neon: un duelo de tenis de mesa en primera persona contra rivales fantasma."
+    />
+    <title>Ping Pong Neon — Arena 3D</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b12'/%3E%3Ccircle cx='35' cy='27' r='15' fill='%23ceff5a'/%3E%3Cpath d='M16 51 28 34' stroke='%23ff6b72' stroke-width='8' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <a id="skipLink" class="skip-link" href="#menuScreen">Saltar al contenido</a>
+    <noscript>
+      <div class="noscript-card" role="alert">Activa JavaScript para jugar a Ping Pong Neon.</div>
+    </noscript>
+    <div id="app">
+      <canvas
+        id="gameCanvas"
+        tabindex="0"
+        aria-label="Arena de ping pong en primera persona. Mueve el ratón o arrastra para colocar la pala; haz clic o pulsa espacio para golpear."
+      ></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+
+      <header id="gameHud" class="game-hud" hidden>
+        <div class="hud-player hud-identity">
+          <span class="hud-kicker">Tu pala</span>
+          <strong id="hudPlayerName">Jugador</strong>
+        </div>
+
+        <div class="scoreboard" aria-label="Marcador del partido" aria-live="polite" aria-atomic="true">
+          <span id="playerScore">0</span>
+          <span class="score-divider" aria-hidden="true">:</span>
+          <span id="botScore">0</span>
+        </div>
+
+        <div class="hud-player hud-identity hud-identity--bot">
+          <span class="hud-kicker">Rival fantasma · <span id="hudBotStyle">Defensivo</span></span>
+          <strong id="hudBotName">Muralla</strong>
+        </div>
+
+        <div class="match-meta">
+          <span id="rallyLabel">Rally 0</span>
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span>A 7 · Ventaja de 2</span>
+        </div>
+
+        <div class="hud-actions">
+          <button id="soundButton" class="icon-button" type="button" aria-label="Silenciar sonido">
+            <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
+              <path class="speaker-body" d="M5 9v6h4l5 4V5L9 9H5Z" />
+              <path d="M17 8c1.3 1 1.3 7 0 8M19.5 5.5c3 3 3 10 0 13" />
+            </svg>
+            <svg class="sound-off" viewBox="0 0 24 24" aria-hidden="true" hidden>
+              <path class="speaker-body" d="M5 9v6h4l5 4V5L9 9H5Z" />
+              <path d="m17 9 5 6m0-6-5 6" />
+            </svg>
+          </button>
+          <button id="pauseButton" class="icon-button" type="button" aria-label="Pausar partido">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14M16 5v14" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="menuScreen" class="menu-screen" tabindex="-1">
+        <div class="menu-shell">
+          <section class="hero-panel" aria-labelledby="gameTitle">
+            <div class="brand-row">
+              <span class="brand-mark" aria-hidden="true">
+                <span class="brand-ball"></span>
+                <span class="brand-paddle"></span>
+              </span>
+              <span class="brand-copy">NEON SPORTS CLUB</span>
+            </div>
+
+            <p class="eyebrow">Tenis de mesa · Primera persona</p>
+            <h1 id="gameTitle">Ping Pong<br /><span>Neon</span></h1>
+            <p class="hero-copy">
+              Lee el rebote, encuentra el ángulo y derrota a una pala sin dueño.
+              Tú pones el pulso; el fantasma pone el desafío.
+            </p>
+
+            <form id="startForm" class="start-form" novalidate>
+              <div class="field-group">
+                <div class="label-row">
+                  <label for="nickname">Tu nickname</label>
+                  <span>2–16 caracteres</span>
+                </div>
+                <input
+                  id="nickname"
+                  name="nickname"
+                  type="text"
+                  minlength="2"
+                  maxlength="16"
+                  placeholder="Ej. Alex_97"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  aria-describedby="nicknameError"
+                  required
+                />
+                <p id="nicknameError" class="field-error" aria-live="polite"></p>
+              </div>
+
+              <fieldset class="opponent-picker">
+                <legend>Elige a tu rival</legend>
+                <div class="opponent-grid">
+                  <label class="opponent-card" style="--card-accent: #62ddff">
+                    <input type="radio" name="botStyle" value="guardian" checked />
+                    <span class="opponent-card__top">
+                      <span class="opponent-number">01</span>
+                      <span class="opponent-style">Defensivo</span>
+                    </span>
+                    <strong>Muralla</strong>
+                    <span class="opponent-description">Paciencia, globos y una defensa casi imposible.</span>
+                    <span class="stat-list" aria-label="Defensa 5 de 5, velocidad 2 de 5">
+                      <span>DEF <i><b style="width: 100%"></b></i></span>
+                      <span>VEL <i><b style="width: 40%"></b></i></span>
+                    </span>
+                  </label>
+
+                  <label class="opponent-card" style="--card-accent: #ff7183">
+                    <input type="radio" name="botStyle" value="viper" />
+                    <span class="opponent-card__top">
+                      <span class="opponent-number">02</span>
+                      <span class="opponent-style">Agresivo</span>
+                    </span>
+                    <strong>Viper</strong>
+                    <span class="opponent-description">Golpes rápidos, planos y siempre a la contra.</span>
+                    <span class="stat-list" aria-label="Defensa 2 de 5, velocidad 5 de 5">
+                      <span>DEF <i><b style="width: 40%"></b></i></span>
+                      <span>VEL <i><b style="width: 100%"></b></i></span>
+                    </span>
+                  </label>
+
+                  <label class="opponent-card" style="--card-accent: #b896ff">
+                    <input type="radio" name="botStyle" value="nexus" />
+                    <span class="opponent-card__top">
+                      <span class="opponent-number">03</span>
+                      <span class="opponent-style">Caótico</span>
+                    </span>
+                    <strong>Nébula</strong>
+                    <span class="opponent-description">Efectos extraños, ritmo variable y cero rutina.</span>
+                    <span class="stat-list" aria-label="Defensa 3 de 5, velocidad 4 de 5">
+                      <span>DEF <i><b style="width: 60%"></b></i></span>
+                      <span>VEL <i><b style="width: 80%"></b></i></span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <button class="primary-button" type="submit">
+                <span>Entrar a la arena</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M5 12h14m-5-5 5 5-5 5" />
+                </svg>
+              </button>
+            </form>
+
+            <div class="control-hints" aria-label="Controles del juego">
+              <span><kbd>Ratón</kbd> Mover pala</span>
+              <span><kbd>Clic</kbd> Golpear</span>
+              <span><kbd>Espacio</kbd> Sacar / golpear</span>
+              <span><kbd>Esc</kbd> Pausa</span>
+            </div>
+          </section>
+
+          <aside class="records-panel" aria-labelledby="recordsTitle">
+            <div class="records-heading">
+              <div>
+                <p class="eyebrow">Tu club local</p>
+                <h2 id="recordsTitle">Registro de scores</h2>
+              </div>
+              <span class="local-badge">En este dispositivo</span>
+            </div>
+
+            <dl class="career-stats">
+              <div>
+                <dt>Victorias</dt>
+                <dd id="totalWins">0</dd>
+              </div>
+              <div>
+                <dt>Partidos</dt>
+                <dd id="totalMatches">0</dd>
+              </div>
+              <div>
+                <dt>Mejor rally</dt>
+                <dd id="bestRally">0</dd>
+              </div>
+            </dl>
+
+            <div class="history-heading">
+              <h3 id="historyTitle" tabindex="-1">Últimos partidos</h3>
+              <button id="clearRecords" class="text-button" type="button">Borrar historial</button>
+            </div>
+            <ol id="matchHistory" class="match-history">
+              <li class="empty-history">Tu primer marcador aparecerá aquí.</li>
+            </ol>
+
+            <div class="ghost-note">
+              <span class="ghost-icon" aria-hidden="true">
+                <svg viewBox="0 0 40 40">
+                  <path d="M9 33V17a11 11 0 0 1 22 0v16l-5-4-6 4-5-4-6 4Z" />
+                  <circle cx="15" cy="17" r="2" />
+                  <circle cx="25" cy="17" r="2" />
+                </svg>
+              </span>
+              <p><strong>Rival 100% invisible.</strong><br />Solo verás su pala flotando al otro lado de la mesa.</p>
+            </div>
+          </aside>
+        </div>
+      </main>
+
+      <div id="servePrompt" class="serve-prompt" role="status" aria-live="polite" hidden>
+        <span class="serve-prompt__dot" aria-hidden="true"></span>
+        <span id="servePromptText">Haz clic o pulsa espacio para sacar</span>
+      </div>
+      <div id="pointToast" class="point-toast" role="status" aria-live="polite" hidden>
+        <span id="pointEyebrow">Punto para ti</span>
+        <strong id="pointTitle">¡Buen ángulo!</strong>
+      </div>
+      <div id="hitFeedback" class="hit-feedback" aria-hidden="true"></div>
+
+      <button id="mobileHit" class="mobile-hit" type="button" aria-label="Golpear la bola" hidden>
+        Golpear
+      </button>
+      <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Toca para golpear</div>
+
+      <section id="pauseScreen" class="modal-screen" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
+        <div class="modal-card modal-card--compact">
+          <p class="eyebrow">Tiempo muerto</p>
+          <h2 id="pauseTitle">Partido en pausa</h2>
+          <p>Respira. La bola te esperará aquí.</p>
+          <div class="modal-actions">
+            <button id="resumeButton" class="primary-button" type="button">Seguir jugando</button>
+            <button id="restartButton" class="secondary-button" type="button">Reiniciar partido</button>
+            <button id="exitButton" class="text-button" type="button">Salir al menú</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="endScreen" class="modal-screen" role="dialog" aria-modal="true" aria-labelledby="endTitle" hidden>
+        <div class="modal-card">
+          <p id="endEyebrow" class="eyebrow">Victoria</p>
+          <h2 id="endTitle">¡La mesa es tuya!</h2>
+          <p id="endSummary">Has ganado a Muralla.</p>
+          <div class="final-score" aria-label="Marcador final">
+            <span id="finalPlayerScore">7</span>
+            <i>:</i>
+            <span id="finalBotScore">0</span>
+          </div>
+          <dl class="end-stats">
+            <div><dt>Mejor rally</dt><dd id="endBestRally">0</dd></div>
+            <div><dt>Puntos ganados</dt><dd id="endPointsWon">0</dd></div>
+            <div><dt>Estilo rival</dt><dd id="endBotStyle">Defensivo</dd></div>
+          </dl>
+          <p id="newRecord" class="new-record" hidden>Nuevo récord personal de rally</p>
+          <div class="modal-actions">
+            <button id="rematchButton" class="primary-button" type="button">Jugar la revancha</button>
+            <button id="changeRivalButton" class="secondary-button" type="button">Cambiar de rival</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="confirmScreen" class="modal-screen" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+        <div class="modal-card modal-card--compact">
+          <p class="eyebrow">Confirmar acción</p>
+          <h2 id="confirmTitle">¿Reiniciar el partido?</h2>
+          <p id="confirmMessage">Se perderá el marcador actual.</p>
+          <div class="modal-actions">
+            <button id="confirmYes" class="primary-button" type="button">Sí, reiniciar</button>
+            <button id="confirmNo" class="secondary-button" type="button">Cancelar</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="./game.js"></script>
+  </body>
+</html>
