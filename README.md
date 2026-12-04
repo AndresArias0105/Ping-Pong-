@@ -25,13 +25,13 @@ La entrada es `index.html`; three.js y los módulos se sirven localmente desde `
 
 ## Poderes
 
-Durante la partida aparecen orbes sobre la mesa. Recógelos con la pala o haz que la bola los atraviese: la bola queda cargada y el siguiente golpe activa su efecto:
+Durante la partida aparece un orbe sobre la pala de uno de los dos jugadores. El dueño lo activa con su siguiente golpe:
 
-- **Fuego** — el golpe sale más rápido y con estela naranja.
+- **Fuego** — su golpe sale más rápido y con estela naranja.
 - **Hielo** — el rival queda ralentizado unos segundos y su pala se tiñe de azul.
 - **Eléctrico** — la bola describe una curva fuerte e imprevisible.
 
-El indicador bajo el marcador muestra el orbe disponible o la carga activa. Los efectos funcionan para ambos jugadores: si el rival golpea la bola cargada, el poder se vuelve en tu contra.
+El indicador bajo el marcador muestra el poder que lleva cada pala (con «rival» cuando es del bot) o la bola cargada en vuelo. La pala se tiñe del color del orbe mientras lo lleva.
 
 ## Rivales
 

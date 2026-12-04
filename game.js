@@ -116,11 +116,6 @@ function loadDatabase() {
   }
 }
 
-function moveTowards(current, target, maxDelta) {
-  if (Math.abs(target - current) <= maxDelta) return target;
-  return current + Math.sign(target - current) * maxDelta;
-}
-
 function randomNormal() {
   return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
 }
@@ -216,7 +211,6 @@ class NeonPingPong {
     this.maxPixelRatio = this.lowPower ? 1.25 : 1.75;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
     this.performance = { frames: 0, start: performance.now(), checks: 0 };
-    this.ballPower = null;
     this.ballPowerVisual = null;
     this.trailBoost = 1;
     this.nextPowerAt = 0;
@@ -608,6 +602,7 @@ class NeonPingPong {
       tiltZ: 0,
       yaw: 0,
       wobble: 0,
+      recoil: 0,
       errorOffset: 0,
       attempted: false,
       swingAge: 1,
@@ -738,10 +733,10 @@ class NeonPingPong {
       shell,
       glow,
       active: false,
+      owner: null,
       type: null,
       age: 0,
       life: 0,
-      baseY: 0,
     };
 
     this.powerBursts = [];
@@ -1050,7 +1045,6 @@ class NeonPingPong {
     this.bot.targetY = 0.9;
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
-    this.ballPower = null;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1089,7 +1083,6 @@ class NeonPingPong {
     this.lastHitter = null;
     this.velocity.set(0, 0, 0);
     this.ball.visible = false;
-    this.ballPower = null;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1122,7 +1115,6 @@ class NeonPingPong {
     this.currentRally = 0;
     this.velocity.set(0, 0, 0);
     this.bot.attempted = false;
-    this.ballPower = null;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1213,48 +1205,51 @@ class NeonPingPong {
 
     const now = performance.now();
     const chilled = now < this.player.chilledUntil;
-    const response = chilled ? 5.5 : 16;
+    const response = chilled ? 5.5 : 19;
     const previousX = this.player.x;
     const previousY = this.player.y;
     this.player.x = damp(this.player.x, this.input.targetX, response, dt);
     this.player.y = damp(this.player.y, this.input.targetY, response, dt);
     const invDt = dt > 0.0001 ? 1 / dt : 0;
-    this.player.vx = damp(this.player.vx, (this.player.x - previousX) * invDt, 11, dt);
-    this.player.vy = damp(this.player.vy, (this.player.y - previousY) * invDt, 11, dt);
+    this.player.vx = damp(this.player.vx, (this.player.x - previousX) * invDt, 12, dt);
+    this.player.vy = damp(this.player.vy, (this.player.y - previousY) * invDt, 12, dt);
     this.player.swingAge += dt;
     this.player.wobble = damp(this.player.wobble, 0, 7, dt);
-    this.player.recoil = damp(this.player.recoil, 0, 9, dt);
+    this.player.recoil = damp(this.player.recoil, 0, 8, dt);
 
-    const swingProgress = clamp(this.player.swingAge / 0.28, 0, 1);
-    const swingArc = this.player.swingAge < 0.28 ? Math.sin(swingProgress * Math.PI) : 0;
-    const swingOffset = swingArc * 0.17;
+    const swingProgress = clamp(this.player.swingAge / 0.32, 0, 1);
+    const swingArc = this.player.swingAge < 0.32
+      ? Math.sin(Math.pow(swingProgress, 0.72) * Math.PI)
+      : 0;
+    const swingDir = Math.sign(this.ball.position.x - this.player.x)
+      || Math.sign(this.player.vx)
+      || 1;
+    const swingOffset = swingArc * 0.2;
+    const swingSweep = swingArc * 0.09 * swingDir;
 
-    const leanTarget = clamp(-this.player.vx * 0.1, -0.24, 0.24);
-    const pitchTarget = clamp(this.player.vy * 0.07, -0.16, 0.16);
-    this.player.tiltZ = damp(this.player.tiltZ, leanTarget, 9, dt);
-    this.player.tiltX = damp(this.player.tiltX, pitchTarget, 9, dt);
-    this.player.yaw = damp(this.player.yaw, clamp(this.player.vx * 0.05, -0.12, 0.12), 8, dt);
+    const leanTarget = clamp(-this.player.vx * 0.12, -0.32, 0.32);
+    const pitchTarget = clamp(this.player.vy * 0.085, -0.2, 0.2);
+    this.player.tiltZ = damp(this.player.tiltZ, leanTarget, 10, dt);
+    this.player.tiltX = damp(this.player.tiltX, pitchTarget, 10, dt);
+    this.player.yaw = damp(this.player.yaw, clamp(this.player.vx * 0.07, -0.16, 0.16), 9, dt);
 
-    const idle = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.1) * 0.008;
-    const wobbleRoll = Math.sin(this.elapsed * 30) * this.player.wobble * 0.06;
+    const idle = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.1) * 0.01;
+    const idleX = this.reducedMotion ? 0 : Math.sin(this.elapsed * 1.35) * 0.006;
+    const wobbleRoll = Math.sin(this.elapsed * 30) * this.player.wobble * 0.09;
+    const orbColor = this.powerOrb?.active && this.powerOrb.owner === "player"
+      ? POWER_TYPES[this.powerOrb.type].color
+      : null;
 
     this.player.paddle.position.set(
-      this.player.x,
+      this.player.x + idleX + swingSweep,
       this.player.y + idle,
-      TABLE.playerZ - swingOffset + this.player.recoil * 0.035,
+      TABLE.playerZ - swingOffset + this.player.recoil * 0.06,
     );
-    this.player.paddle.rotation.x = this.player.tiltX - swingOffset * 0.9 + wobbleRoll;
-    this.player.paddle.rotation.y = Math.PI + this.player.yaw;
-    this.player.paddle.rotation.z = this.player.tiltZ + Math.sin(this.elapsed * 1.6) * 0.006;
+    this.player.paddle.rotation.x = this.player.tiltX - swingOffset * 1.15 + wobbleRoll + this.player.recoil * 0.2;
+    this.player.paddle.rotation.y = Math.PI + this.player.yaw + swingSweep * 1.7 + Math.sin(this.elapsed * 0.9) * 0.012;
+    this.player.paddle.rotation.z = this.player.tiltZ + Math.sin(this.elapsed * 1.6) * 0.008 + swingArc * 0.05 * swingDir;
 
-    this.setPaddleAccent(this.player, chilled ? POWER_TYPES.ice.color : this.player.baseAccent);
-
-    if (this.state === "playing" && this.powerOrb?.active && this.powerOrb.age > 0.3) {
-      const orb = this.powerOrb.group.position;
-      const dx = this.player.x - orb.x;
-      const dy = this.player.y - orb.y;
-      if (dx * dx + dy * dy < 0.2) this.collectPower();
-    }
+    this.setPaddleAccent(this.player, chilled ? POWER_TYPES.ice.color : (orbColor ?? this.player.baseAccent));
 
     if (this.state === "serve") this.attachBallToPaddle();
   }
@@ -1279,43 +1274,62 @@ class NeonPingPong {
 
     const chaosPulse = this.selectedBot === "nexus" ? 1 + Math.sin(time * 4.2) * 0.12 : 1;
     const frozenFactor = frozen ? 0.42 : 1;
+    const speed = style.speed * chaosPulse * frozenFactor;
     this.bot.targetX = targetX;
     this.bot.targetY = targetY;
     const previousX = this.bot.x;
     const previousY = this.bot.y;
-    this.bot.x = moveTowards(this.bot.x, targetX, style.speed * chaosPulse * frozenFactor * dt);
-    this.bot.y = moveTowards(this.bot.y, targetY, style.speed * 0.72 * frozenFactor * dt);
+    this.bot.x = damp(this.bot.x, targetX, speed * 3.2, dt);
+    this.bot.y = damp(this.bot.y, targetY, speed * 2.6, dt);
+    const maxStepX = speed * dt * 1.15;
+    const maxStepY = speed * 0.72 * dt * 1.15;
+    if (Math.abs(this.bot.x - previousX) > maxStepX) {
+      this.bot.x = previousX + Math.sign(this.bot.x - previousX) * maxStepX;
+    }
+    if (Math.abs(this.bot.y - previousY) > maxStepY) {
+      this.bot.y = previousY + Math.sign(this.bot.y - previousY) * maxStepY;
+    }
     const invDt = dt > 0.0001 ? 1 / dt : 0;
-    this.bot.vx = damp(this.bot.vx, (this.bot.x - previousX) * invDt, 10, dt);
-    this.bot.vy = damp(this.bot.vy, (this.bot.y - previousY) * invDt, 10, dt);
+    this.bot.vx = damp(this.bot.vx, (this.bot.x - previousX) * invDt, 11, dt);
+    this.bot.vy = damp(this.bot.vy, (this.bot.y - previousY) * invDt, 11, dt);
     this.bot.swingAge += dt;
     this.bot.wobble = damp(this.bot.wobble, 0, 7, dt);
+    this.bot.recoil = damp(this.bot.recoil, 0, 8, dt);
 
-    const swingArc = this.bot.swingAge < 0.3
-      ? Math.sin(clamp(this.bot.swingAge / 0.3, 0, 1) * Math.PI)
+    const swingProgress = clamp(this.bot.swingAge / 0.34, 0, 1);
+    const swingArc = this.bot.swingAge < 0.34
+      ? Math.sin(Math.pow(swingProgress, 0.7) * Math.PI)
       : 0;
-    const swingOffset = swingArc * 0.2;
-    const leanTarget = clamp(-this.bot.vx * 0.11, -0.3, 0.3);
-    const pitchTarget = clamp(this.bot.vy * 0.08, -0.18, 0.18);
-    this.bot.tiltZ = damp(this.bot.tiltZ, leanTarget, 8, dt);
-    this.bot.tiltX = damp(this.bot.tiltX, pitchTarget, 8, dt);
+    const swingDir = Math.sign(this.bot.vx)
+      || Math.sign(this.ball.position.x - this.bot.x)
+      || 1;
+    const swingOffset = swingArc * 0.24;
+    const swingSweep = swingArc * 0.1 * swingDir;
+    const leanTarget = clamp(-this.bot.vx * 0.13, -0.36, 0.36);
+    const pitchTarget = clamp(this.bot.vy * 0.09, -0.22, 0.22);
+    this.bot.tiltZ = damp(this.bot.tiltZ, leanTarget, 9, dt);
+    this.bot.tiltX = damp(this.bot.tiltX, pitchTarget, 9, dt);
     const yawTarget = this.state === "playing"
-      ? clamp((this.ball.position.x - this.bot.x) * 0.08, -0.22, 0.22)
+      ? clamp((this.ball.position.x - this.bot.x) * 0.09, -0.26, 0.26)
       : 0;
-    this.bot.yaw = damp(this.bot.yaw, yawTarget, 6, dt);
-    const idle = this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.025;
-    const wobbleRoll = Math.sin(time * 30) * this.bot.wobble * 0.08;
+    this.bot.yaw = damp(this.bot.yaw, yawTarget, 7, dt);
+    const idle = this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.03;
+    const idleX = this.reducedMotion ? 0 : Math.sin(time * 1.1) * 0.012;
+    const wobbleRoll = Math.sin(time * 30) * this.bot.wobble * 0.11;
+    const orbColor = this.powerOrb?.active && this.powerOrb.owner === "bot"
+      ? POWER_TYPES[this.powerOrb.type].color
+      : null;
 
     this.bot.paddle.position.set(
-      this.bot.x,
+      this.bot.x + idleX + swingSweep,
       this.bot.y + idle,
-      TABLE.botZ + swingOffset,
+      TABLE.botZ + swingOffset + this.bot.recoil * 0.05,
     );
-    this.bot.paddle.rotation.x = this.bot.tiltX - 0.06 + swingOffset * 0.45 + wobbleRoll;
-    this.bot.paddle.rotation.y = this.bot.yaw;
-    this.bot.paddle.rotation.z = this.bot.tiltZ + Math.sin(time * 1.4) * 0.03;
+    this.bot.paddle.rotation.x = this.bot.tiltX - 0.06 + swingOffset * 0.55 + wobbleRoll + this.bot.recoil * 0.22;
+    this.bot.paddle.rotation.y = this.bot.yaw + swingSweep * 1.8;
+    this.bot.paddle.rotation.z = this.bot.tiltZ + Math.sin(time * 1.4) * 0.035 + swingArc * 0.06 * swingDir;
 
-    this.setPaddleAccent(this.bot, frozen ? POWER_TYPES.ice.color : this.bot.baseAccent);
+    this.setPaddleAccent(this.bot, frozen ? POWER_TYPES.ice.color : (orbColor ?? this.bot.baseAccent));
 
     if (this.botGlow) {
       this.botGlow.position.set(
@@ -1370,7 +1384,7 @@ class NeonPingPong {
       duration = quality === "perfect" ? random(0.61, 0.68) : random(0.7, 0.8);
     }
 
-    const power = this.consumePower();
+    const power = this.takePaddlePower("player");
     let curve = 0;
     if (power) {
       if (power.key === "fire") {
@@ -1440,7 +1454,7 @@ class NeonPingPong {
       curve = random(-0.72, 0.72);
     }
 
-    const power = this.consumePower();
+    const power = this.takePaddlePower("bot");
     if (power) {
       if (power.key === "fire") {
         duration *= 0.8;
@@ -1458,6 +1472,7 @@ class NeonPingPong {
     this.bounceSide = null;
     this.bot.swingAge = 0;
     this.bot.wobble = 1;
+    this.bot.recoil = 1;
     this.ballCurve = clamp(curve, -1.6, 1.6);
     this.launchBall(this.tempTarget.set(targetX, TABLE.ballRadius, targetZ), duration);
     this.registerHit("bot");
@@ -1482,14 +1497,6 @@ class NeonPingPong {
     }
     this.velocity.y -= TABLE.gravity * dt;
     this.ball.position.addScaledVector(this.velocity, dt);
-
-    if (this.powerOrb?.active) {
-      const orbPosition = this.powerOrb.group.position;
-      const dx = this.ball.position.x - orbPosition.x;
-      const dy = this.ball.position.y - orbPosition.y;
-      const dz = this.ball.position.z - orbPosition.z;
-      if (dx * dx + dy * dy + dz * dz < 0.15) this.collectPower();
-    }
 
     if (previous.z * this.ball.position.z <= 0 && Math.abs(previous.z - this.ball.position.z) > 0.0001) {
       const t = -previous.z / (this.ball.position.z - previous.z);
@@ -1631,7 +1638,6 @@ class NeonPingPong {
     if (winner === "player") this.matchStats.pointsWon += 1;
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
-    this.ballPower = null;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1689,7 +1695,6 @@ class NeonPingPong {
     this.ui.endPointsWon.textContent = this.scores.player;
     this.ui.endBotStyle.textContent = this.config.bot.styleName;
     this.ui.newRecord.hidden = !(this.matchStats.bestRally > previousBest && this.matchStats.bestRally > 1);
-    this.ballPower = null;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1828,17 +1833,17 @@ class NeonPingPong {
 
   spawnPowerOrb() {
     const orb = this.powerOrb;
-    if (!orb || orb.active || this.state !== "playing" || this.ballPower) return;
+    if (!orb || orb.active || this.state !== "playing") return;
     const key = POWER_KEYS[Math.floor(Math.random() * POWER_KEYS.length)];
     const type = POWER_TYPES[key];
+    const owner = Math.random() < 0.5 ? "player" : "bot";
+    const paddle = owner === "player" ? this.player.paddle : this.bot.paddle;
     orb.active = true;
+    orb.owner = owner;
     orb.type = key;
     orb.age = 0;
     orb.life = 8.5;
-    orb.baseY = random(0.42, 1.22);
-    const aspect = window.innerWidth / window.innerHeight;
-    const limitX = aspect < 0.75 ? 0.52 : aspect < 1.05 ? 0.9 : 1.25;
-    orb.group.position.set(random(-limitX, limitX), orb.baseY, random(1.0, 1.5));
+    orb.group.position.set(paddle.position.x, paddle.position.y, paddle.position.z + 0.09);
     orb.group.scale.setScalar(0.001);
     orb.core.material.color.setHex(type.color);
     orb.shell.material.color.setHex(type.color);
@@ -1856,8 +1861,14 @@ class NeonPingPong {
     const orb = this.powerOrb;
     if (!orb?.active) return;
     orb.age += dt;
-    const bob = this.reducedMotion ? 0 : Math.sin(time * 2.6) * 0.06;
-    orb.group.position.y = orb.baseY + bob;
+    const owner = orb.owner === "player" ? this.player : this.bot;
+    const paddle = owner.paddle;
+    const bob = this.reducedMotion ? 0 : Math.sin(time * 3.4) * 0.025;
+    orb.group.position.set(
+      paddle.position.x,
+      paddle.position.y + bob,
+      paddle.position.z + 0.09,
+    );
     orb.core.rotation.x += dt * 1.5;
     orb.core.rotation.y += dt * 1.1;
     orb.shell.rotation.x -= dt * 0.8;
@@ -1865,7 +1876,8 @@ class NeonPingPong {
     const appear = clamp(orb.age / 0.35, 0, 1);
     const fade = clamp((orb.life - orb.age) / 1.1, 0, 1);
     const pulse = 1 + Math.sin(time * 5) * 0.08;
-    orb.group.scale.setScalar(appear * pulse);
+    const baseScale = orb.owner === "bot" ? 0.9 : 0.62;
+    orb.group.scale.setScalar(appear * pulse * baseScale);
     orb.core.material.opacity = 0.95 * fade;
     orb.shell.material.opacity = 0.5 * fade;
     orb.glow.material.opacity = (0.38 + Math.sin(time * 5) * 0.12) * fade;
@@ -1882,26 +1894,15 @@ class NeonPingPong {
     this.updatePowerStatus();
   }
 
-  collectPower() {
+  takePaddlePower(owner) {
     const orb = this.powerOrb;
-    if (!orb?.active) return;
+    if (!orb?.active || orb.owner !== owner) return null;
     const type = POWER_TYPES[orb.type];
-    this.ballPower = type;
     this.spawnPowerBurst(orb.group.position, type.color);
-    this.deactivatePowerOrb();
-    this.applyBallPowerVisual(type);
-    this.updatePowerStatus();
-    this.showHitFeedback(`Bola de ${type.name.toLowerCase()}`);
     this.playSound("power");
-    this.schedulePower(11, 17);
-  }
-
-  consumePower() {
-    const power = this.ballPower;
-    if (!power) return null;
-    this.ballPower = null;
-    this.updatePowerStatus();
-    return power;
+    this.deactivatePowerOrb();
+    this.schedulePower(10, 16);
+    return type;
   }
 
   applyBallPowerVisual(type) {
@@ -1915,6 +1916,7 @@ class NeonPingPong {
     this.trailBoost = 1.6;
     this.updateTrailOpacity();
     this.setTrailColor(type.trail);
+    this.updatePowerStatus();
   }
 
   clearBallPowerVisual() {
@@ -1928,6 +1930,7 @@ class NeonPingPong {
     this.ballLight.intensity = 1.3;
     this.trailBoost = 1;
     this.updateTrailOpacity();
+    this.updatePowerStatus();
   }
 
   updateTrailOpacity() {
@@ -1939,11 +1942,14 @@ class NeonPingPong {
 
   updatePowerStatus() {
     if (!this.ui.powerStatus) return;
-    let type = this.ballPower;
-    let label = type?.ballLabel;
-    if (!type && this.powerOrb?.active) {
+    let type = null;
+    let label = "";
+    if (this.powerOrb?.active) {
       type = POWER_TYPES[this.powerOrb.type];
-      label = type?.orbLabel;
+      label = this.powerOrb.owner === "bot" ? `${type.orbLabel} · rival` : type.orbLabel;
+    } else if (this.ballPowerVisual) {
+      type = this.ballPowerVisual;
+      label = type.ballLabel;
     }
     if (!type || !label) {
       this.ui.powerStatus.hidden = true;
@@ -2210,7 +2216,7 @@ class NeonPingPong {
 
     if (this.state === "playing") {
       this.updateBall(dt);
-      if (this.elapsed >= this.nextPowerAt && this.currentRally >= 2 && !this.powerOrb.active && !this.ballPower) {
+      if (this.elapsed >= this.nextPowerAt && this.currentRally >= 2 && !this.powerOrb.active) {
         this.spawnPowerOrb();
       }
       this.updatePowerOrb(dt, time);
