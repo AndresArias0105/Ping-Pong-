@@ -187,7 +187,7 @@ h3,
 .menu-header {
   display: flex;
   gap: 24px;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
 }
 
@@ -227,6 +227,21 @@ h3,
   margin-bottom: 2px;
 }
 
+.menu-screen .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.menu-screen .eyebrow::before {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+}
+
 h1 {
   margin: 0;
   font-size: clamp(2.4rem, 4.4vw, 3.9rem);
@@ -236,12 +251,105 @@ h1 {
 }
 
 .hero-copy {
-  max-width: 280px;
-  margin: 0 0 7px;
+  max-width: 440px;
+  margin: 10px 0 0;
   color: var(--muted);
   font-size: 0.92rem;
   line-height: 1.55;
-  text-align: right;
+}
+
+.hero-court {
+  display: flex;
+  width: 300px;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hero-court__art {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.court-table {
+  fill: var(--bg);
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.court-center {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+}
+
+.court-net {
+  stroke: #6b7580;
+  stroke-width: 1.4;
+}
+
+.court-post {
+  fill: #6b7580;
+}
+
+.paddle--you circle {
+  fill: var(--accent);
+}
+
+.paddle--bot circle {
+  fill: var(--bot-accent);
+}
+
+.paddle rect {
+  fill: var(--line-strong);
+}
+
+.court-trail {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.32);
+  stroke-dasharray: 2 6;
+  stroke-linecap: round;
+  stroke-width: 1.4;
+}
+
+.court-ball {
+  fill: var(--text);
+}
+
+.court-motion {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.4);
+  stroke-linecap: round;
+  stroke-width: 1.2;
+}
+
+.hero-court__meta {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: flex-end;
+  color: var(--subtle);
+  font-size: 0.68rem;
+}
+
+.hero-court__score {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-court__score strong {
+  margin-right: 2px;
+  color: var(--accent);
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.hero-court__rule {
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
 }
 
 .menu-grid {
@@ -264,6 +372,40 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.panel-strip {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed var(--line-strong);
+  color: var(--subtle);
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.panel-strip__tag {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--muted);
+}
+
+.panel-strip__ball {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.panel-strip__format {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
 }
 
 .start-form {
@@ -394,6 +536,24 @@ h1 {
   opacity: 1;
 }
 
+.opponent-card::after {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--card-accent);
+  content: "";
+  opacity: 0.35;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.opponent-card:has(input:checked)::after {
+  opacity: 1;
+  transform: scale(1.2);
+}
+
 .opponent-card input {
   position: absolute;
   top: 16px;
@@ -471,14 +631,19 @@ h1 {
   padding: 0 22px;
 }
 
-.button-arrow {
-  width: 18px;
-  height: 18px;
+.button-ball {
+  width: 19px;
+  height: 19px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.8;
+  stroke-width: 1.7;
+}
+
+.button-ball circle {
+  fill: currentColor;
+  stroke: none;
 }
 
 .control-hints {
@@ -487,7 +652,7 @@ h1 {
   gap: 8px 18px;
   margin-top: 2px;
   padding-top: 16px;
-  border-top: 1px solid var(--line);
+  border-top: 1px dashed var(--line-strong);
   color: var(--subtle);
   font-size: 0.7rem;
 }
@@ -1123,6 +1288,10 @@ kbd {
     max-width: 720px;
   }
 
+  .hero-court {
+    display: none;
+  }
+
   .menu-grid {
     grid-template-columns: 1fr;
   }
@@ -1189,7 +1358,7 @@ kbd {
 
   .hero-copy {
     max-width: none;
-    margin: 0;
+    margin: 6px 0 0;
     font-size: 0.9rem;
     text-align: left;
   }
@@ -1198,6 +1367,15 @@ kbd {
   .records-panel {
     padding: 20px;
     border-radius: 14px;
+  }
+
+  .panel-strip {
+    padding-bottom: 10px;
+    font-size: 0.58rem;
+  }
+
+  .opponent-card::after {
+    display: none;
   }
 
   .opponent-grid {
@@ -1328,6 +1506,10 @@ kbd {
 @media (max-height: 760px) and (min-width: 961px) {
   .menu-shell {
     gap: 18px;
+  }
+
+  .hero-court {
+    display: none;
   }
 
   h1 {

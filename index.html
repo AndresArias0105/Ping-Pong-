@@ -91,13 +91,49 @@
               <div class="brand-text">
                 <p class="eyebrow">Tenis de mesa 3D</p>
                 <h1 id="gameTitle">Ping Pong</h1>
+                <p class="hero-copy">Elige un rival y juega una partida rápida.</p>
               </div>
             </div>
-            <p class="hero-copy">Elige un rival y juega una partida a 7 puntos.</p>
+
+            <aside class="hero-court" aria-label="Formato de la partida: primero a 7 puntos con ventaja de 2">
+              <svg class="hero-court__art" viewBox="0 0 300 152" aria-hidden="true">
+                <defs>
+                  <pattern id="netMesh" width="7" height="7" patternUnits="userSpaceOnUse">
+                    <path d="M0 0h7M0 0v7" stroke="#6b7580" stroke-width="0.8" opacity="0.6" />
+                  </pattern>
+                </defs>
+                <rect class="court-table" x="16" y="26" width="268" height="100" rx="7" />
+                <path class="court-center" d="M16 76h268" />
+                <rect x="144" y="16" width="12" height="120" fill="url(#netMesh)" />
+                <path class="court-net" d="M150 14v124" />
+                <circle class="court-post" cx="150" cy="14" r="2.4" />
+                <circle class="court-post" cx="150" cy="138" r="2.4" />
+                <g class="paddle paddle--you" transform="rotate(-16 82 104)">
+                  <circle cx="82" cy="98" r="15" />
+                  <rect x="78" y="111" width="8" height="21" rx="3" />
+                </g>
+                <g class="paddle paddle--bot" transform="rotate(18 218 50)">
+                  <circle cx="218" cy="44" r="15" />
+                  <rect x="214" y="57" width="8" height="21" rx="3" />
+                </g>
+                <path class="court-trail" d="M184 66c-26 18-54 20-78 30" />
+                <circle class="court-ball" cx="188" cy="62" r="5.5" />
+                <path class="court-motion" d="M198 56h9M196 62h12M198 68h7" />
+              </svg>
+              <div class="hero-court__meta" aria-hidden="true">
+                <span class="hero-court__score"><strong>7</strong> puntos</span>
+                <span class="hero-court__rule">Ventaja de 2</span>
+              </div>
+            </aside>
           </header>
 
           <div class="menu-grid">
             <section class="play-panel" aria-label="Nueva partida">
+              <div class="panel-strip">
+                <span class="panel-strip__tag"><span class="panel-strip__ball" aria-hidden="true"></span>Mesa 01</span>
+                <span class="panel-strip__format">A 7 puntos · ventaja 2</span>
+              </div>
+
               <form id="startForm" class="start-form" novalidate>
                 <div class="field-group">
                   <div class="label-row">
@@ -154,8 +190,9 @@
 
                 <button class="primary-button start-button" type="submit">
                   <span>Jugar</span>
-                  <svg class="button-arrow" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M5 12h14M13 6l6 6-6 6" />
+                  <svg class="button-ball" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="14" cy="12" r="5" />
+                    <path d="M3 8h4M2 12h3M4 16h3" />
                   </svg>
                 </button>
               </form>
