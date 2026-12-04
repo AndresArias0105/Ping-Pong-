@@ -1,4 +1,4 @@
-# Ping Pong Neon
+# Ping Pong
 
 Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye orbes de poder, registro local de partidos, récords y preferencia de sonido.
 
