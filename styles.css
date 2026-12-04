@@ -663,6 +663,13 @@ h1 {
   align-items: center;
 }
 
+.control-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 0.7rem;
+  line-height: 1.55;
+}
+
 kbd {
   padding: 2px 5px;
   border: 1px solid var(--line);
@@ -1047,6 +1054,116 @@ kbd {
   animation: hit-feedback 650ms ease both;
 }
 
+.hit-feedback--hard {
+  color: #ffbe86;
+  text-shadow: 0 0 14px rgba(255, 106, 42, 0.65);
+}
+
+.hit-feedback--soft {
+  color: #bdefff;
+  text-shadow: 0 0 12px rgba(143, 216, 255, 0.45);
+}
+
+.hit-feedback--lob {
+  color: var(--accent);
+  text-shadow: 0 0 12px rgba(215, 241, 113, 0.45);
+}
+
+.hit-feedback--drive {
+  color: #ff9da2;
+  text-shadow: 0 0 12px rgba(239, 125, 135, 0.45);
+}
+
+.heat-meter {
+  display: flex;
+  width: min(340px, 100%);
+  padding: 4px 10px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: rgba(11, 13, 16, 0.86);
+  font-size: 0.62rem;
+  font-weight: 600;
+  pointer-events: none;
+  animation: pill-in 160ms ease both;
+}
+
+.heat-meter__label {
+  flex: none;
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 0.56rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.heat-meter__track {
+  position: relative;
+  display: block;
+  height: 5px;
+  flex: 1;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #23282f;
+}
+
+.heat-meter__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ffcf6a, #ff8a3d 52%, #ff2d00);
+  box-shadow: 0 0 10px rgba(255, 106, 42, 0.65);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 420ms ease;
+}
+
+.heat-meter__stage {
+  min-width: 4.8em;
+  flex: none;
+  color: #ffb88a;
+  font-size: 0.58rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.heat-meter[data-level="2"] .heat-meter__stage,
+.heat-meter[data-level="3"] .heat-meter__stage,
+.heat-meter[data-level="4"] .heat-meter__stage {
+  color: #ffcf9e;
+  text-shadow: 0 0 10px rgba(255, 106, 42, 0.45);
+}
+
+.heat-toast {
+  position: fixed;
+  z-index: 6;
+  top: 40%;
+  left: 50%;
+  min-width: 250px;
+  text-align: center;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  animation: heat-in 260ms ease both;
+}
+
+.heat-toast span {
+  display: block;
+  margin-bottom: 7px;
+  color: #ffb36b;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.heat-toast strong {
+  font-size: clamp(1.55rem, 3.8vw, 2.4rem);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  text-shadow: 0 0 24px rgba(255, 90, 20, 0.6), 0 2px 18px rgba(0, 0, 0, 0.7);
+}
+
 .power-status {
   display: flex;
   align-items: center;
@@ -1249,12 +1366,15 @@ kbd {
 .mobile-hint {
   position: fixed;
   z-index: 4;
+  right: 16px;
   bottom: max(22px, calc(env(safe-area-inset-bottom) + 10px));
   left: 16px;
   display: none;
   color: rgba(255, 255, 255, 0.6);
   font-size: 0.64rem;
+  line-height: 1.4;
   pointer-events: none;
+  text-align: center;
 }
 
 @keyframes prompt-in {
@@ -1276,6 +1396,11 @@ kbd {
   0% { opacity: 0; transform: translate(-50%, -30%); }
   25% { opacity: 1; transform: translate(-50%, -50%); }
   100% { opacity: 0; transform: translate(-50%, -85%); }
+}
+
+@keyframes heat-in {
+  from { opacity: 0; transform: translate(-50%, -42%) scale(0.94); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
 @keyframes fade-in {
@@ -1402,6 +1527,29 @@ kbd {
     display: none;
   }
 
+  .control-note {
+    display: none;
+  }
+
+  .heat-meter {
+    width: min(280px, 100%);
+    padding: 3px 9px;
+    font-size: 0.56rem;
+  }
+
+  .heat-meter__label {
+    display: none;
+  }
+
+  .heat-meter__stage {
+    font-size: 0.54rem;
+  }
+
+  .heat-toast {
+    top: 36%;
+    width: 90%;
+  }
+
   .game-hud {
     gap: 6px;
     padding: max(12px, env(safe-area-inset-top)) 12px 0;
@@ -1470,11 +1618,13 @@ kbd {
 
   .mobile-hint {
     display: block;
+    right: 112px;
     left: 16px;
+    text-align: left;
   }
 
   .point-toast {
-    top: 25%;
+    top: max(25%, 200px);
     width: 90%;
   }
 
@@ -1500,6 +1650,30 @@ kbd {
 
   .end-stats dd {
     font-size: 0.78rem;
+  }
+}
+
+@media (max-height: 520px) {
+  .point-toast {
+    top: max(46%, 200px);
+    width: 90%;
+  }
+
+  .point-toast strong {
+    font-size: 1.6rem;
+  }
+
+  .heat-toast {
+    top: 74%;
+    width: 90%;
+  }
+
+  .heat-toast span {
+    font-size: 0.6rem;
+  }
+
+  .heat-toast strong {
+    font-size: 1.45rem;
   }
 }
 

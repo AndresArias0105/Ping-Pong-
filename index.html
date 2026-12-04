@@ -53,6 +53,14 @@
           </div>
         </div>
 
+        <div id="heatMeter" class="heat-meter" role="group" aria-label="Combustión del partido">
+          <span class="heat-meter__label">Combustión</span>
+          <span class="heat-meter__track" aria-hidden="true">
+            <span id="heatFill" class="heat-meter__fill"></span>
+          </span>
+          <span id="heatStage" class="heat-meter__stage">Fría</span>
+        </div>
+
         <div id="powerStatus" class="power-status" role="status" aria-live="polite" hidden>
           <span class="power-status__dot" aria-hidden="true"></span>
           <span id="powerStatusText">Bola de fuego</span>
@@ -204,6 +212,9 @@
                 <span><kbd>Espacio</kbd> Sacar</span>
                 <span><kbd>Esc</kbd> Pausa</span>
               </div>
+              <p class="control-note">
+                Golpea moviendo la pala: rápido = tiro fuerte, hacia arriba = lob y hacia abajo = drive.
+              </p>
             </section>
 
             <aside class="records-panel" aria-labelledby="recordsTitle">
@@ -246,6 +257,10 @@
         <span id="pointEyebrow">Punto para ti</span>
         <strong id="pointTitle">Punto ganado</strong>
       </div>
+      <div id="heatToast" class="heat-toast" role="status" aria-live="polite" hidden>
+        <span id="heatToastKicker">Combustión</span>
+        <strong id="heatToastTitle">La bola arde</strong>
+      </div>
       <div id="hitFeedback" class="hit-feedback" aria-hidden="true"></div>
 
       <button id="mobileHit" class="mobile-hit" type="button" aria-label="Golpear la bola" hidden>
@@ -255,7 +270,7 @@
         <button id="tiltLeft" class="tilt-button" type="button" aria-label="Inclinar la pala a la izquierda">‹</button>
         <button id="tiltRight" class="tilt-button" type="button" aria-label="Inclinar la pala a la derecha">›</button>
       </div>
-      <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Desliza para golpear</div>
+      <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Desliza para golpear · Rápido = fuerte</div>
 
       <section id="pauseScreen" class="modal-screen" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
         <div class="modal-card modal-card--compact">

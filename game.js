@@ -88,6 +88,46 @@ const POWER_TYPES = Object.freeze({
 });
 
 const POWER_KEYS = Object.keys(POWER_TYPES);
+
+const HEAT_TIERS = Object.freeze([
+  {
+    level: 1,
+    threshold: 3,
+    key: "ball",
+    kicker: "Combustión 1",
+    label: "La bola arde",
+  },
+  {
+    level: 2,
+    threshold: 5,
+    key: "net",
+    kicker: "Combustión 2",
+    label: "La red se enciende",
+  },
+  {
+    level: 3,
+    threshold: 8,
+    key: "arena",
+    kicker: "Combustión 3",
+    label: "La arena se ilumina",
+  },
+  {
+    level: 4,
+    threshold: 10,
+    key: "aura",
+    kicker: "Combustión máxima",
+    label: "Aura de fuego",
+  },
+]);
+
+const HEAT_STAGE_NAMES = Object.freeze([
+  "Fría",
+  "Bola en llamas",
+  "Red ardiente",
+  "Arena en llamas",
+  "Aura de fuego",
+]);
+
 const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
 const lowPower = coarsePointer
   || (navigator.hardwareConcurrency || 8) <= 2
@@ -118,6 +158,28 @@ function loadDatabase() {
 
 function randomNormal() {
   return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+}
+
+function createFlameTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 96;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, 64, 96);
+  const gradient = context.createRadialGradient(32, 66, 2, 32, 62, 58);
+  gradient.addColorStop(0, "rgba(255, 255, 238, 1)");
+  gradient.addColorStop(0.22, "rgba(255, 226, 132, 0.95)");
+  gradient.addColorStop(0.52, "rgba(255, 132, 42, 0.55)");
+  gradient.addColorStop(1, "rgba(255, 44, 0, 0)");
+  context.fillStyle = gradient;
+  context.beginPath();
+  context.moveTo(32, 4);
+  context.bezierCurveTo(54, 30, 60, 64, 32, 92);
+  context.bezierCurveTo(4, 64, 10, 30, 32, 4);
+  context.fill();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 class NeonPingPong {
@@ -171,6 +233,12 @@ class NeonPingPong {
       newRecord: $("#newRecord"),
       powerStatus: $("#powerStatus"),
       powerStatusText: $("#powerStatusText"),
+      heatMeter: $("#heatMeter"),
+      heatFill: $("#heatFill"),
+      heatStage: $("#heatStage"),
+      heatToast: $("#heatToast"),
+      heatToastKicker: $("#heatToastKicker"),
+      heatToastTitle: $("#heatToastTitle"),
     };
 
     this.db = loadDatabase();
@@ -204,6 +272,10 @@ class NeonPingPong {
       lastTouchY: 0,
       lastTouchAt: 0,
       nextSwipeAt: 0,
+      swipeX: 0,
+      swipeY: 0,
+      swipePower: 0,
+      swipeAt: 0,
       tilt: 0,
       tiltHold: 0,
     };
@@ -218,7 +290,23 @@ class NeonPingPong {
     this.performance = { frames: 0, start: performance.now(), checks: 0 };
     this.ballPowerVisual = null;
     this.trailBoost = 1;
+    this.trailColor = 0xd7f171;
     this.nextPowerAt = 0;
+    this.heatLevel = 0;
+    this.heatProgress = 0;
+    this.heatGlow = { ball: 0, net: 0, arena: 0, aura: 0 };
+    this.heatToastUntil = 0;
+    this.pendingHeatTier = null;
+    this.cameraX = 0;
+    this.cameraLookX = 0;
+    this.viewport = this.readViewport();
+    this.cameraFraming = {
+      fov: 64,
+      y: 1.6,
+      z: 3.8,
+      targetZ: -1.4,
+      narrow: 0,
+    };
 
     this.velocity = new THREE.Vector3();
     this.pointer = new THREE.Vector2();
@@ -231,6 +319,7 @@ class NeonPingPong {
 
     this.initRenderer();
     this.initScene();
+    this.updateViewport();
     this.bindEvents();
     const savedBotRadio = document.querySelector(`input[name='botStyle'][value='${this.selectedBot}']`);
     if (savedBotRadio) savedBotRadio.checked = true;
@@ -248,6 +337,53 @@ class NeonPingPong {
     this.renderer.setAnimationLoop(() => this.animate());
   }
 
+  readViewport() {
+    const visual = window.visualViewport;
+    const width = Math.max(
+      1,
+      Math.round(visual?.width || window.innerWidth || document.documentElement.clientWidth || 1),
+    );
+    const height = Math.max(
+      1,
+      Math.round(visual?.height || window.innerHeight || document.documentElement.clientHeight || 1),
+    );
+    return { width, height, aspect: width / height };
+  }
+
+  updateViewport() {
+    const previous = this.viewport;
+    this.viewport = this.readViewport();
+    const { width, height, aspect } = this.viewport;
+    const sizeChanged = !previous || previous.width !== width || previous.height !== height;
+    const narrow = clamp((1.35 - aspect) / 0.9, 0, 1);
+    const framing = {
+      fov: 64 + narrow * 14,
+      y: 1.6 + narrow * 0.42,
+      z: 3.8 + narrow * 3.2,
+      targetZ: -1.4 + narrow * 0.55,
+      narrow,
+    };
+    this.cameraFraming = framing;
+
+    if (this.camera) {
+      this.camera.aspect = aspect;
+      this.camera.fov = framing.fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (!this.renderer || !sizeChanged) return;
+
+    const cap = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    this.pixelRatio = Math.min(this.pixelRatio, cap);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.setSize(width, height);
+
+    if (this.canvas) {
+      this.canvas.style.width = `${width}px`;
+      this.canvas.style.height = `${height}px`;
+    }
+  }
+
   initRenderer() {
     try {
       this.renderer = new THREE.WebGLRenderer({
@@ -256,7 +392,7 @@ class NeonPingPong {
         powerPreference: "high-performance",
       });
       this.renderer.setPixelRatio(this.pixelRatio);
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.setSize(this.viewport.width, this.viewport.height);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.02;
@@ -274,10 +410,14 @@ class NeonPingPong {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x070b12);
     this.scene.fog = new THREE.FogExp2(0x070b12, 0.035);
+    this.baseBackground = this.scene.background.clone();
+    this.baseFog = this.scene.fog.color.clone();
+    this.hotBackground = new THREE.Color(0x1b0905);
+    this.hotFog = new THREE.Color(0x1b0905);
 
     this.camera = new THREE.PerspectiveCamera(
       64,
-      window.innerWidth / window.innerHeight,
+      this.viewport.aspect,
       0.05,
       80,
     );
@@ -289,6 +429,7 @@ class NeonPingPong {
     this.createBall();
     this.createPowerOrb();
     this.createLights();
+    this.createHeatVisuals();
   }
 
   createArena() {
@@ -303,12 +444,17 @@ class NeonPingPong {
     floor.position.y = -1.4;
     floor.receiveShadow = true;
     arena.add(floor);
+    this.floorMaterial = floor.material;
+    this.floorBaseColor = floor.material.color.clone();
 
     const grid = new THREE.GridHelper(40, 44, 0x29434c, 0x142630);
     grid.position.y = -1.385;
     grid.material.transparent = true;
     grid.material.opacity = 0.42;
     arena.add(grid);
+    this.gridMaterial = grid.material;
+    this.gridBaseColor = grid.material.color.clone();
+    this.hotGridColor = new THREE.Color(0x7a3a20);
 
     const table = new THREE.Group();
     arena.add(table);
@@ -318,6 +464,8 @@ class NeonPingPong {
       roughness: 0.72,
       metalness: 0.12,
     });
+    this.tableMaterial = tableMaterial;
+    this.tableBaseColor = tableMaterial.color.clone();
     const edgeMaterial = new THREE.MeshStandardMaterial({
       color: 0x15232b,
       roughness: 0.45,
@@ -383,6 +531,9 @@ class NeonPingPong {
     );
     underGlow.position.y = -0.205;
     table.add(underGlow);
+    this.underGlowMaterial = glowMaterial;
+    this.underGlowBaseColor = glowMaterial.color.clone();
+    this.hotUnderGlowColor = new THREE.Color(0xff7a33);
 
     const legGeometry = new THREE.BoxGeometry(0.12, 1.24, 0.12);
     for (const x of [-1.34, 1.34]) {
@@ -450,6 +601,9 @@ class NeonPingPong {
       }),
     );
     arena.add(this.dust);
+    this.dustMaterial = this.dust.material;
+    this.dustBaseColor = this.dust.material.color.clone();
+    this.hotDustColor = new THREE.Color(0xff9a5a);
   }
 
   createNet(parent) {
@@ -506,6 +660,13 @@ class NeonPingPong {
       post.position.set(side * (TABLE.width / 2 + 0.16), TABLE.netHeight / 2, 0);
       parent.add(post);
     }
+
+    this.netMesh = net;
+    this.netMaterial = net.material;
+    this.netBaseColor = net.material.color.clone();
+    this.netHotColor = new THREE.Color(0xff7a33);
+    this.netTapeMaterial = tape.material;
+    this.netTapeBaseColor = tape.material.color.clone();
   }
 
   createPaddle(faceColor, rimColor) {
@@ -645,6 +806,19 @@ class NeonPingPong {
     );
     this.botGlow.scale.set(1.25, 1.25, 1);
     this.scene.add(this.botGlow);
+
+    this.playerGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTexture,
+        color: 0xd7f171,
+        transparent: true,
+        opacity: 0.14,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.playerGlow.scale.set(0.9, 0.9, 1);
+    this.scene.add(this.playerGlow);
   }
 
   createBall() {
@@ -700,6 +874,7 @@ class NeonPingPong {
       this.trailMeshes.push(mesh);
       this.trail.push(new THREE.Vector3());
     }
+    this.trailColor = 0xd7f171;
   }
 
   createPowerOrb() {
@@ -764,28 +939,170 @@ class NeonPingPong {
   }
 
   createLights() {
-    this.scene.add(new THREE.HemisphereLight(0xc4e5ed, 0x071016, 0.9));
+    this.hemisphereLight = new THREE.HemisphereLight(0xc4e5ed, 0x071016, 0.9);
+    this.scene.add(this.hemisphereLight);
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.15);
-    key.position.set(-3, 6, 4);
-    this.scene.add(key);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    this.keyLight.position.set(-3, 6, 4);
+    this.scene.add(this.keyLight);
 
-    const spot = new THREE.SpotLight(0xe3f7ff, 78, 20, Math.PI / 3.3, 0.55, 1.25);
-    spot.position.set(0, 6.2, 1.1);
-    spot.target.position.set(0, 0, -0.5);
-    spot.castShadow = true;
-    spot.shadow.mapSize.set(1024, 1024);
-    spot.shadow.bias = -0.00035;
-    spot.shadow.normalBias = 0.025;
-    this.scene.add(spot, spot.target);
+    this.spotLight = new THREE.SpotLight(0xe3f7ff, 78, 20, Math.PI / 3.3, 0.55, 1.25);
+    this.spotLight.position.set(0, 6.2, 1.1);
+    this.spotLight.target.position.set(0, 0, -0.5);
+    this.spotLight.castShadow = true;
+    this.spotLight.shadow.mapSize.set(1024, 1024);
+    this.spotLight.shadow.bias = -0.00035;
+    this.spotLight.shadow.normalBias = 0.025;
+    this.scene.add(this.spotLight, this.spotLight.target);
 
-    const cyanLight = new THREE.PointLight(0x52d9ff, 34, 12, 1.7);
-    cyanLight.position.set(-4, 2.6, -3.5);
-    this.scene.add(cyanLight);
+    this.cyanLight = new THREE.PointLight(0x52d9ff, 34, 12, 1.7);
+    this.cyanLight.position.set(-4, 2.6, -3.5);
+    this.scene.add(this.cyanLight);
 
-    const violetLight = new THREE.PointLight(0xa77bff, 28, 11, 1.7);
-    violetLight.position.set(4, 2, -4.5);
-    this.scene.add(violetLight);
+    this.violetLight = new THREE.PointLight(0xa77bff, 28, 11, 1.7);
+    this.violetLight.position.set(4, 2, -4.5);
+    this.scene.add(this.violetLight);
+
+    this.heatAmbientLight = new THREE.PointLight(0xff7a33, 0, 16, 1.8);
+    this.heatAmbientLight.position.set(0, 3.4, 0);
+    this.scene.add(this.heatAmbientLight);
+
+    this.heatRimLight = new THREE.PointLight(0xff3b00, 0, 12, 1.8);
+    this.heatRimLight.position.set(0, 1.2, -4.2);
+    this.scene.add(this.heatRimLight);
+  }
+
+  createHeatVisuals() {
+    this.flameTexture = createFlameTexture();
+
+    this.ballFlameGroup = new THREE.Group();
+    this.ballFlameGroup.visible = false;
+    this.scene.add(this.ballFlameGroup);
+    this.ballFlameSprites = [];
+    const ballFlameCount = this.lowPower ? 4 : 7;
+    for (let i = 0; i < ballFlameCount; i += 1) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.flameTexture,
+          color: 0xff8a3d,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      const angle = (i / ballFlameCount) * Math.PI * 2;
+      sprite.position.set(Math.cos(angle) * 0.12, random(-0.03, 0.08), Math.sin(angle) * 0.12);
+      sprite.scale.setScalar(random(0.22, 0.36));
+      sprite.userData.phase = random(0, Math.PI * 2);
+      sprite.userData.baseScale = random(0.22, 0.36);
+      this.ballFlameGroup.add(sprite);
+      this.ballFlameSprites.push(sprite);
+    }
+
+    this.ballFlameCore = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.glowTexture,
+        color: 0xff6a2a,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.ballFlameCore.scale.set(0.9, 0.9, 1);
+    this.ballFlameGroup.add(this.ballFlameCore);
+
+    this.netFlameGroup = new THREE.Group();
+    this.netFlameGroup.visible = false;
+    this.scene.add(this.netFlameGroup);
+    this.netFlameSprites = [];
+    const netFlameCount = this.lowPower ? 9 : 16;
+    for (let i = 0; i < netFlameCount; i += 1) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.flameTexture,
+          color: 0xff7a33,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      const x = THREE.MathUtils.lerp(
+        -TABLE.width / 2 - 0.02,
+        TABLE.width / 2 + 0.02,
+        netFlameCount === 1 ? 0.5 : i / (netFlameCount - 1),
+      );
+      sprite.position.set(x, TABLE.netHeight + 0.02, random(-0.03, 0.03));
+      sprite.scale.set(0.26, 0.52, 1);
+      sprite.userData.phase = random(0, Math.PI * 2);
+      sprite.userData.speed = random(0.4, 1.2);
+      this.netFlameGroup.add(sprite);
+      this.netFlameSprites.push(sprite);
+    }
+
+    this.netHeatLight = new THREE.PointLight(0xff6a2a, 0, 5, 2);
+    this.netHeatLight.position.set(0, TABLE.netHeight + 0.25, 0);
+    this.scene.add(this.netHeatLight);
+
+    this.playerAura = this.createPaddleAura(0xffb347, 0.36);
+    this.botAura = this.createPaddleAura(0xff7a3d, 0.52);
+  }
+
+  createPaddleAura(color, radius) {
+    const group = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, 0.018, 6, this.lowPower ? 24 : 48),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    group.add(ring);
+
+    const glow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.glowTexture,
+        color,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    glow.scale.setScalar(radius * 3.4);
+    group.add(glow);
+
+    const flames = [];
+    const flameCount = this.lowPower ? 3 : 5;
+    for (let i = 0; i < flameCount; i += 1) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.flameTexture,
+          color,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      const angle = (i / flameCount) * Math.PI * 2;
+      sprite.position.set(Math.cos(angle) * radius * 0.95, Math.sin(angle) * radius * 0.95, 0.02);
+      sprite.scale.setScalar(radius * 0.9);
+      sprite.userData.phase = random(0, Math.PI * 2);
+      sprite.userData.angle = angle;
+      group.add(sprite);
+      flames.push(sprite);
+    }
+
+    group.visible = false;
+    group.userData = { ring, glow, flames, radius, baseColor: new THREE.Color(color) };
+    this.scene.add(group);
+    return group;
   }
 
   bindEvents() {
@@ -900,10 +1217,24 @@ class NeonPingPong {
       const dt = Math.max(1, now - this.input.lastTouchAt);
       const dx = event.clientX - this.input.lastTouchX;
       const dy = event.clientY - this.input.lastTouchY;
+      const rect = this.canvas.getBoundingClientRect();
+      const normX = dx / Math.max(1, rect.width);
+      const normY = dy / Math.max(1, rect.height);
+      const normDistance = Math.hypot(normX, normY);
       const speed = Math.hypot(dx, dy) / dt;
       this.input.lastTouchX = event.clientX;
       this.input.lastTouchY = event.clientY;
       this.input.lastTouchAt = now;
+
+      if (normDistance > 0.0015) {
+        this.input.swipeX = normX / normDistance;
+        this.input.swipeY = -normY / normDistance;
+        this.input.swipePower = Math.max(
+          this.input.swipePower * 0.55,
+          clamp((normDistance / dt) / 0.006, 0, 1),
+        );
+        this.input.swipeAt = now;
+      }
 
       if (speed > 0.45 && now > this.input.nextSwipeAt) {
         this.input.nextSwipeAt = now + 220;
@@ -925,6 +1256,10 @@ class NeonPingPong {
         this.input.lastTouchX = event.clientX;
         this.input.lastTouchY = event.clientY;
         this.input.lastTouchAt = now;
+        this.input.swipeX = 0;
+        this.input.swipeY = 0;
+        this.input.swipePower = 0;
+        this.input.swipeAt = 0;
         this.canvas.setPointerCapture(event.pointerId);
       } else {
         this.primaryAction();
@@ -933,9 +1268,22 @@ class NeonPingPong {
 
     this.canvas.addEventListener("pointerup", (event) => {
       if (event.pointerType !== "touch" || this.input.pointerId !== event.pointerId) return;
-      const travel = Math.hypot(event.clientX - this.input.touchX, event.clientY - this.input.touchY);
-      const duration = performance.now() - this.input.touchStarted;
+      const rect = this.canvas.getBoundingClientRect();
+      const totalX = event.clientX - this.input.touchX;
+      const totalY = event.clientY - this.input.touchY;
+      const totalNorm = Math.hypot(totalX / Math.max(1, rect.width), totalY / Math.max(1, rect.height));
+      const duration = Math.max(1, performance.now() - this.input.touchStarted);
+      if (totalNorm > 0.008) {
+        this.input.swipeX = (totalX / Math.max(1, rect.width)) / totalNorm;
+        this.input.swipeY = -(totalY / Math.max(1, rect.height)) / totalNorm;
+        this.input.swipePower = Math.max(
+          this.input.swipePower,
+          clamp((totalNorm / duration) / 0.004, 0, 1),
+        );
+        this.input.swipeAt = performance.now();
+      }
       this.updatePointerTarget(event);
+      const travel = Math.hypot(totalX, totalY);
       if (travel < 18 && duration < 300) this.primaryAction();
       this.input.pointerId = null;
       if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
@@ -990,6 +1338,11 @@ class NeonPingPong {
     window.addEventListener("keyup", (event) => this.keys.delete(event.code));
     window.addEventListener("blur", () => this.keys.clear());
     window.addEventListener("resize", () => this.onResize());
+    window.visualViewport?.addEventListener("resize", () => this.onResize());
+    window.visualViewport?.addEventListener("scroll", () => this.onResize());
+    window.addEventListener("orientationchange", () => {
+      window.setTimeout(() => this.onResize(), 140);
+    });
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && ["playing", "serve", "point"].includes(this.state)) {
@@ -1063,6 +1416,9 @@ class NeonPingPong {
     this.scores = { player: 0, bot: 0 };
     this.matchStats = { bestRally: 0, pointsWon: 0 };
     this.currentRally = 0;
+    this.resetHeat();
+    this.cameraX = 0;
+    this.cameraLookX = 0;
     this.bot.x = 0;
     this.bot.y = 0.9;
     this.bot.targetX = 0;
@@ -1113,6 +1469,9 @@ class NeonPingPong {
     this.ball.visible = false;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
+    this.resetHeat();
+    this.cameraX = 0;
+    this.cameraLookX = 0;
     this.updatePowerStatus();
     this.player.chilledUntil = 0;
     this.bot.frozenUntil = 0;
@@ -1144,6 +1503,11 @@ class NeonPingPong {
     this.currentRally = 0;
     this.velocity.set(0, 0, 0);
     this.bot.attempted = false;
+    this.updateHeat();
+    if (this.pendingHeatTier) {
+      this.showHeatToast(this.pendingHeatTier);
+      this.pendingHeatTier = null;
+    }
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
@@ -1184,12 +1548,13 @@ class NeonPingPong {
     this.matchStats.bestRally = Math.max(this.matchStats.bestRally, 1);
     this.ui.rally.textContent = "Rally 1";
     this.bot.attempted = false;
+    this.updateHeat();
     this.bot.errorOffset = randomNormal() * this.config.bot.error;
     this.launchBall(
       this.tempTarget.set(random(-0.65, 0.65), TABLE.ballRadius, random(-1.7, -0.8)),
       random(0.8, 0.9),
     );
-    this.setTrailColor(this.config.bot.color);
+    this.setTrailColor(this.getHeatTrailColor(this.config.bot.color));
     this.playSound("serve");
   }
 
@@ -1390,12 +1755,42 @@ class NeonPingPong {
     );
   }
 
-  registerHit(hitter) {
+  registerHit(hitter, soundName) {
     this.currentRally += 1;
     this.matchStats.bestRally = Math.max(this.matchStats.bestRally, this.currentRally);
     this.ui.rally.textContent = `Rally ${this.currentRally}`;
     this.bot.attempted = false;
-    this.playSound(hitter === "player" ? "playerHit" : "botHit");
+    this.playSound(soundName || (hitter === "player" ? "playerHit" : "botHit"));
+    this.updateHeat();
+  }
+
+  getPlayerStroke(quality) {
+    const now = performance.now();
+    const swipeFresh = now - this.input.swipeAt < 450;
+    const swipePower = swipeFresh ? this.input.swipePower : 0;
+    const swipeX = swipeFresh ? this.input.swipeX : 0;
+    const swipeY = swipeFresh ? this.input.swipeY : 0;
+    const motion = clamp(Math.hypot(this.player.vx, this.player.vy) / 6.5, 0, 1);
+    const qualityPower = quality === "perfect" ? 1 : quality === "good" ? 0.62 : 0.25;
+    let power = clamp(Math.max(motion, swipePower) * 0.72 + qualityPower * 0.28, 0.12, 1);
+    if (quality === "block") power = Math.min(power, 0.3);
+
+    return {
+      power,
+      vertical: clamp(this.player.vy / 3.4 + swipeY * 0.95, -1, 1),
+      lateral: clamp(this.player.vx / 4.6 + swipeX * 0.9, -1, 1),
+      sound: power > 0.72 ? "hardHit" : power < 0.32 ? "softHit" : "playerHit",
+    };
+  }
+
+  describeStroke(stroke, quality) {
+    if (stroke.vertical > 0.42) return { text: "¡Lob alto!", tone: "lob" };
+    if (stroke.vertical < -0.42) return { text: "¡Drive plano!", tone: "drive" };
+    if (stroke.power > 0.78) return { text: "¡Cañonazo!", tone: "hard" };
+    if (stroke.power < 0.3) return { text: "Toque suave", tone: "soft" };
+    if (quality === "perfect") return { text: "¡Perfecto!", tone: "hard" };
+    if (quality === "block") return { text: "Bloqueo", tone: "soft" };
+    return { text: "Buen golpe", tone: "" };
   }
 
   playerReturn(quality, offsetX) {
@@ -1404,64 +1799,89 @@ class NeonPingPong {
     const contactY = this.ball.position.y;
     this.ball.position.set(contactX, contactY, TABLE.playerZ - 0.075);
 
+    const stroke = this.getPlayerStroke(quality);
     const direction = Math.sign(this.player.x) || (Math.random() < 0.5 ? -1 : 1);
     const aim = this.player.yaw * 0.9;
     let targetX;
     let targetZ;
     let duration;
+    let curve = 0;
 
     if (quality === "block") {
-      targetX = clamp(this.player.x * 0.35 + random(-0.28, 0.28) + aim * 0.55, -0.8, 0.8);
-      targetZ = random(-1.35, -0.65);
-      duration = random(0.96, 1.08);
-    } else {
-      const aggression = quality === "perfect" ? 1 : 0.72;
       targetX = clamp(
-        this.player.x * 0.72 * aggression - offsetX * 1.25 + direction * random(0.03, 0.2) + aim,
-        -1.36,
-        1.36,
+        this.player.x * 0.32 + stroke.lateral * 0.35 + random(-0.2, 0.2) + aim * 0.5,
+        -0.9,
+        0.9,
       );
-      targetZ = quality === "perfect" ? random(-1.98, -1.55) : random(-1.82, -0.85);
-      duration = quality === "perfect" ? random(0.61, 0.68) : random(0.7, 0.8);
+      targetZ = random(-1.15, -0.7);
+      duration = random(0.95, 1.08);
+    } else {
+      const aggression = quality === "perfect" ? 1 : 0.82;
+      targetX = clamp(
+        this.player.x * 0.58 * aggression
+          + stroke.lateral * 0.95
+          - offsetX * 1.15
+          + direction * random(0.02, 0.14)
+          + aim,
+        -1.4,
+        1.4,
+      );
+
+      const depth = 0.95 + stroke.power * 1.05;
+      targetZ = -clamp(depth, 0.8, 2.05);
+      duration = THREE.MathUtils.lerp(1.02, 0.56, stroke.power);
+
+      if (stroke.vertical > 0.18) {
+        targetZ = -clamp(0.78 + (1 - stroke.vertical) * 0.35 + stroke.power * 0.18, 0.72, 1.35);
+        duration += stroke.vertical * 0.38;
+      } else if (stroke.vertical < -0.18) {
+        targetZ = -clamp(1.45 + (-stroke.vertical) * 0.55 + stroke.power * 0.18, 1.35, 2.05);
+        duration -= (-stroke.vertical) * 0.1;
+      }
+
+      duration = clamp(duration, 0.52, 1.35);
+      curve = stroke.lateral * 0.55 + random(-0.12, 0.12);
     }
 
-    const power = this.takePaddlePower("player");
-    let curve = 0;
-    if (power) {
-      if (power.key === "fire") {
+    targetZ = -Math.abs(targetZ);
+
+    const powerOrb = this.takePaddlePower("player");
+    if (powerOrb) {
+      if (powerOrb.key === "fire") {
         duration *= 0.74;
         targetZ -= 0.12;
-      } else if (power.key === "ice") {
-        this.bot.frozenUntil = performance.now() + power.slow * 1000;
+      } else if (powerOrb.key === "ice") {
+        this.bot.frozenUntil = performance.now() + powerOrb.slow * 1000;
         this.showHitFeedback("¡Congelado!");
-      } else if (power.key === "shock") {
+      } else if (powerOrb.key === "shock") {
         duration *= 0.9;
-        curve = (Math.random() < 0.5 ? -1 : 1) * random(0.9, 1.2);
+        curve += (Math.random() < 0.5 ? -1 : 1) * random(0.9, 1.2);
       }
     }
 
     this.lastHitter = "player";
     this.validBounce = false;
     this.bounceSide = null;
-    this.ballCurve = curve;
+    this.ballCurve = clamp(curve, -1.8, 1.8);
     this.launchBall(this.tempTarget.set(targetX, TABLE.ballRadius, targetZ), duration);
     this.bot.errorOffset = randomNormal() * this.config.bot.error;
     if (Math.random() < this.config.bot.missChance) {
       this.bot.errorOffset += (Math.random() < 0.5 ? -1 : 1) * random(0.35, 0.72);
     }
 
-    this.player.wobble = 1;
-    this.player.recoil = 1;
-    this.registerHit("player");
-    this.cameraKick = quality === "perfect" ? 0.055 : 0.028;
-    if (power) {
-      this.applyBallPowerVisual(power);
-      this.showHitFeedback(`¡${power.name}!`);
+    this.player.wobble = 0.55 + stroke.power * 0.65;
+    this.player.recoil = 0.45 + stroke.power * 0.8;
+    this.registerHit("player", stroke.sound);
+    this.cameraKick = 0.018 + stroke.power * 0.06 + (quality === "perfect" ? 0.015 : 0);
+    if (powerOrb) {
+      this.applyBallPowerVisual(powerOrb);
+      this.showHitFeedback(`¡${powerOrb.name}!`);
       this.playSound("powerHit");
       this.cameraKick = Math.max(this.cameraKick, 0.055);
     } else {
-      this.setTrailColor(0xd7f171);
-      this.showHitFeedback(quality === "perfect" ? "¡Perfecto!" : quality === "block" ? "Bloqueo" : "Buen golpe");
+      this.setTrailColor(this.getHeatTrailColor(0xd7f171));
+      const label = this.describeStroke(stroke, quality);
+      this.showHitFeedback(label.text, label.tone);
       if (quality === "perfect") this.playSound("perfect");
     }
   }
@@ -1521,7 +1941,7 @@ class NeonPingPong {
       this.applyBallPowerVisual(power);
       this.playSound("powerHit");
     } else {
-      this.setTrailColor(style.color);
+      this.setTrailColor(this.getHeatTrailColor(style.color));
     }
   }
 
@@ -1651,9 +2071,9 @@ class NeonPingPong {
     }
 
     if (
-      Math.abs(this.ball.position.x) > 5.5
-      || Math.abs(this.ball.position.z) > 6
-      || this.ball.position.y < -1.25
+      Math.abs(this.ball.position.x) > TABLE.width / 2 + 0.75
+      || Math.abs(this.ball.position.z) > TABLE.length / 2 + 0.9
+      || this.ball.position.y < -0.85
     ) {
       const winner = this.validBounce ? this.lastHitter : (this.lastHitter === "player" ? "bot" : "player");
       this.awardPoint(winner, winner === "player" ? "Bola fuera" : "No llegaste a la bola");
@@ -1677,11 +2097,14 @@ class NeonPingPong {
     this.state = "point";
     this.scores[winner] += 1;
     if (winner === "player") this.matchStats.pointsWon += 1;
+    this.updateHeat();
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
     this.clearBallPowerVisual();
     this.deactivatePowerOrb();
     this.updatePowerStatus();
+    this.ui.heatToast.hidden = true;
+    this.heatToastUntil = 0;
     this.pointResetAt = performance.now() + 1550;
     this.ui.servePrompt.hidden = true;
     this.ui.mobileHit.textContent = "Golpear";
@@ -1745,6 +2168,9 @@ class NeonPingPong {
     this.bot.accentColor = null;
     this.ui.pointToast.hidden = true;
     this.ui.servePrompt.hidden = true;
+    this.ui.heatToast.hidden = true;
+    this.heatToastUntil = 0;
+    this.pendingHeatTier = null;
     this.ui.mobileHit.hidden = true;
     this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
@@ -1765,6 +2191,8 @@ class NeonPingPong {
     this.pausedFrom = this.state;
     this.state = "paused";
     this.ui.pauseScreen.hidden = false;
+    this.ui.heatToast.hidden = true;
+    this.heatToastUntil = 0;
     this.ui.mobileHit.hidden = true;
     this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
@@ -1868,6 +2296,7 @@ class NeonPingPong {
   }
 
   setTrailColor(color) {
+    this.trailColor = color;
     this.trailMeshes.forEach((mesh) => mesh.material.color.setHex(color));
   }
 
@@ -2004,6 +2433,276 @@ class NeonPingPong {
     this.ui.powerStatusText.textContent = label;
   }
 
+  updateHeat() {
+    const played = this.scores.player + this.scores.bot;
+    const activity = Math.max(played, this.currentRally);
+    this.heatProgress = Math.max(this.heatProgress || 0, activity);
+    let nextLevel = this.heatLevel;
+    for (const tier of HEAT_TIERS) {
+      if (activity >= tier.threshold && tier.level > nextLevel) nextLevel = tier.level;
+    }
+    if (nextLevel > this.heatLevel) this.applyHeatLevel(nextLevel);
+    this.updateHeatMeter();
+  }
+
+  applyHeatLevel(level, { silent = false } = {}) {
+    const previous = this.heatLevel;
+    this.heatLevel = level;
+    this.updateHeatMeter();
+    if (!silent && level > previous) {
+      const tier = HEAT_TIERS[Math.min(level, HEAT_TIERS.length) - 1];
+      if (tier) {
+        if (this.state === "point" || this.state === "gameover") {
+          this.pendingHeatTier = tier;
+        } else {
+          this.showHeatToast(tier);
+        }
+      }
+      this.playSound("heatUp");
+      if (navigator.vibrate) navigator.vibrate([18, 30, 24]);
+    }
+  }
+
+  resetHeat() {
+    this.heatLevel = 0;
+    this.heatProgress = 0;
+    this.heatGlow = { ball: 0, net: 0, arena: 0, aura: 0 };
+    this.heatToastUntil = 0;
+    this.pendingHeatTier = null;
+    if (this.ui.heatToast) this.ui.heatToast.hidden = true;
+    this.updateHeatMeter();
+  }
+
+  updateHeatMeter() {
+    if (!this.ui.heatMeter) return;
+    const progress = clamp((this.heatProgress || 0) / 10, 0, 1);
+    this.ui.heatFill.style.transform = `scaleX(${progress})`;
+    this.ui.heatMeter.dataset.level = String(this.heatLevel || 0);
+    this.ui.heatStage.textContent = HEAT_STAGE_NAMES[this.heatLevel] || HEAT_STAGE_NAMES[0];
+    this.ui.heatMeter.setAttribute(
+      "aria-label",
+      `Combustión ${Math.round(progress * 100)}%. ${HEAT_STAGE_NAMES[this.heatLevel] || HEAT_STAGE_NAMES[0]}`,
+    );
+  }
+
+  showHeatToast(tier) {
+    if (!this.ui.heatToast) return;
+    this.ui.heatToastKicker.textContent = tier.kicker;
+    this.ui.heatToastTitle.textContent = tier.label;
+    this.ui.heatToast.hidden = true;
+    void this.ui.heatToast.offsetWidth;
+    this.ui.heatToast.hidden = false;
+    this.heatToastUntil = performance.now() + 1800;
+  }
+
+  getHeatTrailColor(fallback) {
+    return this.heatLevel >= 1 ? 0xff8a3d : fallback;
+  }
+
+  updateHeatVisuals(dt, time) {
+    const targets = {
+      ball: this.heatLevel >= 1 ? 1 : 0,
+      net: this.heatLevel >= 2 ? 1 : 0,
+      arena: this.heatLevel >= 3 ? 1 : 0,
+      aura: this.heatLevel >= 4 ? 1 : 0,
+    };
+    this.heatGlow.ball = damp(this.heatGlow.ball, targets.ball, 3.2, dt);
+    this.heatGlow.net = damp(this.heatGlow.net, targets.net, 2.6, dt);
+    this.heatGlow.arena = damp(this.heatGlow.arena, targets.arena, 1.8, dt);
+    this.heatGlow.aura = damp(this.heatGlow.aura, targets.aura, 2.2, dt);
+
+    const ballGlow = this.heatGlow.ball;
+    const netGlow = this.heatGlow.net;
+    const arenaGlow = this.heatGlow.arena;
+    const auraGlow = this.heatGlow.aura;
+    const power = this.ballPowerVisual;
+    const flicker = 0.82 + Math.sin(time * 13) * 0.1 + Math.sin(time * 31) * 0.06;
+
+    if (this.ballFlameGroup) {
+      this.ballFlameGroup.visible = ballGlow > 0.01;
+      if (this.ballFlameGroup.visible) {
+        this.ballFlameGroup.position.copy(this.ball.position);
+        const flameColor = power?.color ?? 0xff7a2f;
+        for (const sprite of this.ballFlameSprites) {
+          const phase = time * (7 + sprite.userData.phase * 0.1) + sprite.userData.phase;
+          const scale = sprite.userData.baseScale
+            * (0.7 + ballGlow * 0.7)
+            * (0.8 + Math.sin(phase) * 0.18);
+          sprite.scale.set(scale, scale * 1.25, 1);
+          sprite.material.opacity = ballGlow * (0.32 + Math.sin(phase * 1.7) * 0.12);
+          sprite.material.color.setHex(flameColor);
+          sprite.position.x = Math.cos(phase * 0.8 + sprite.userData.phase) * 0.12;
+          sprite.position.y = 0.03 + Math.sin(phase * 0.9) * 0.06;
+          sprite.position.z = Math.sin(phase * 0.7 + sprite.userData.phase) * 0.12;
+        }
+        if (this.ballFlameCore) {
+          this.ballFlameCore.material.color.setHex(flameColor);
+          this.ballFlameCore.material.opacity = ballGlow * (0.35 + flicker * 0.2);
+          this.ballFlameCore.scale.setScalar(0.7 + Math.sin(time * 8) * 0.06);
+        }
+      }
+    }
+
+    if (!power) {
+      if (ballGlow > 0.01) {
+        this.ball.material.emissive.setHex(0xff6a2a);
+        this.ball.material.emissiveIntensity = 0.35 + ballGlow * 0.45;
+        this.ballLight.color.setHex(0xff8a3d);
+        this.ballLight.intensity = 1.2 + ballGlow * (1 + Math.sin(time * 9) * 0.15);
+        this.ballAura.material.color.setHex(0xff7a2f);
+        this.ballAura.material.opacity = ballGlow * (0.35 + Math.sin(time * 11) * 0.1);
+      } else {
+        this.ball.material.emissive.setHex(0x8b7e3d);
+        this.ball.material.emissiveIntensity = 0.25;
+        this.ballLight.color.setHex(0xffedb0);
+        this.ballLight.intensity = 1.3;
+        this.ballAura.material.opacity = 0;
+      }
+      const targetTrail = ballGlow > 0.15 ? 0xff8a3d : 0xd7f171;
+      if (this.trailColor !== targetTrail) this.setTrailColor(targetTrail);
+    }
+
+    if (this.netFlameGroup) {
+      this.netFlameGroup.visible = netGlow > 0.01;
+      if (this.netFlameGroup.visible) {
+        for (const sprite of this.netFlameSprites) {
+          const phase = time * (5.5 + sprite.userData.speed) + sprite.userData.phase;
+          const flameFlicker = 0.75 + Math.sin(phase) * 0.2 + Math.sin(phase * 2.7) * 0.08;
+          sprite.scale.set(
+            0.26 * (0.7 + netGlow * 0.5),
+            0.55 * flameFlicker * (0.7 + netGlow * 0.6),
+            1,
+          );
+          sprite.material.opacity = netGlow * (0.35 + flameFlicker * 0.2);
+          sprite.position.y = TABLE.netHeight + 0.03 + Math.sin(phase * 0.8) * 0.03;
+        }
+      }
+    }
+
+    if (this.netMaterial) {
+      if (netGlow > 0.001) {
+        this.netMaterial.color.copy(this.netBaseColor).lerp(this.netHotColor, netGlow * 0.9);
+        this.netMaterial.opacity = 0.78 + netGlow * 0.18;
+      } else {
+        this.netMaterial.color.copy(this.netBaseColor);
+        this.netMaterial.opacity = 0.78;
+      }
+    }
+    if (this.netTapeMaterial) {
+      this.netTapeMaterial.emissive.setHex(0xff5a1a);
+      this.netTapeMaterial.emissiveIntensity = netGlow * 0.8;
+    }
+    if (this.netHeatLight) {
+      this.netHeatLight.intensity = netGlow * (1.4 + Math.sin(time * 12) * 0.3);
+    }
+
+    if (arenaGlow > 0.001) {
+      if (this.tableMaterial) {
+        this.tableMaterial.emissive.setHex(0xff5a1f);
+        this.tableMaterial.emissiveIntensity = arenaGlow * 0.07;
+      }
+      if (this.floorMaterial) {
+        this.floorMaterial.emissive.setHex(0xff3a00);
+        this.floorMaterial.emissiveIntensity = arenaGlow * 0.05;
+      }
+      if (this.underGlowMaterial) {
+        this.underGlowMaterial.color.copy(this.underGlowBaseColor).lerp(this.hotUnderGlowColor, arenaGlow);
+        this.underGlowMaterial.opacity = 0.32 + arenaGlow * 0.35;
+      }
+      if (this.gridMaterial) {
+        this.gridMaterial.color.copy(this.gridBaseColor).lerp(this.hotGridColor, arenaGlow * 0.7);
+      }
+      if (this.dustMaterial) {
+        this.dustMaterial.color.copy(this.dustBaseColor).lerp(this.hotDustColor, arenaGlow);
+        this.dustMaterial.opacity = 0.36 + arenaGlow * 0.14;
+      }
+      if (this.scene.background) {
+        this.scene.background.copy(this.baseBackground).lerp(this.hotBackground, arenaGlow * 0.85);
+      }
+      if (this.scene.fog) {
+        this.scene.fog.color.copy(this.baseFog).lerp(this.hotFog, arenaGlow * 0.85);
+      }
+      if (this.renderer) this.renderer.toneMappingExposure = 1.02 + arenaGlow * 0.08;
+      if (this.hemisphereLight) this.hemisphereLight.intensity = 0.9 + arenaGlow * 0.12;
+      if (this.spotLight) this.spotLight.intensity = 78 + arenaGlow * 10;
+      if (this.heatAmbientLight) {
+        this.heatAmbientLight.intensity = arenaGlow * (4.5 + Math.sin(time * 2.4) * 0.6);
+      }
+      if (this.heatRimLight) {
+        this.heatRimLight.intensity = arenaGlow * (8 + Math.sin(time * 3.1) * 1);
+      }
+      if (this.arenaRing) this.arenaRing.material.opacity = 0.2 + arenaGlow * 0.25;
+      if (this.outerRing) this.outerRing.material.opacity = 0.09 + arenaGlow * 0.2;
+    } else {
+      if (this.tableMaterial) this.tableMaterial.emissiveIntensity = 0;
+      if (this.floorMaterial) this.floorMaterial.emissiveIntensity = 0;
+      if (this.underGlowMaterial) {
+        this.underGlowMaterial.color.copy(this.underGlowBaseColor);
+        this.underGlowMaterial.opacity = 0.32;
+      }
+      if (this.gridMaterial) this.gridMaterial.color.copy(this.gridBaseColor);
+      if (this.dustMaterial) {
+        this.dustMaterial.color.copy(this.dustBaseColor);
+        this.dustMaterial.opacity = 0.36;
+      }
+      if (this.scene.background) this.scene.background.copy(this.baseBackground);
+      if (this.scene.fog) this.scene.fog.color.copy(this.baseFog);
+      if (this.renderer) this.renderer.toneMappingExposure = 1.02;
+      if (this.hemisphereLight) this.hemisphereLight.intensity = 0.9;
+      if (this.spotLight) this.spotLight.intensity = 78;
+      if (this.heatAmbientLight) this.heatAmbientLight.intensity = 0;
+      if (this.heatRimLight) this.heatRimLight.intensity = 0;
+      if (this.arenaRing) this.arenaRing.material.opacity = 0.2;
+      if (this.outerRing) this.outerRing.material.opacity = 0.09;
+    }
+
+    this.updatePaddleAura(this.playerAura, this.player.paddle, auraGlow, time, 0xffb347);
+    this.updatePaddleAura(this.botAura, this.bot.paddle, auraGlow, time + 1.7, 0xff7a3d);
+
+    if (this.playerGlow) {
+      this.playerGlow.position.set(
+        this.player.paddle.position.x,
+        this.player.paddle.position.y + 0.02,
+        this.player.paddle.position.z + 0.03,
+      );
+      this.playerGlow.material.color.setHex(auraGlow > 0.1 ? 0xffb347 : 0xd7f171);
+      this.playerGlow.material.opacity = 0.12 + auraGlow * 0.35;
+      this.playerGlow.scale.setScalar(0.9 + auraGlow * 0.5);
+    }
+
+    if (this.heatToastUntil && performance.now() > this.heatToastUntil) {
+      this.ui.heatToast.hidden = true;
+      this.heatToastUntil = 0;
+    }
+  }
+
+  updatePaddleAura(group, paddle, glow, time, color) {
+    if (!group) return;
+    group.visible = glow > 0.01;
+    if (!group.visible) return;
+    group.position.copy(paddle.position);
+    group.scale.setScalar((paddle.scale.x || 1) * (0.85 + glow * 0.35));
+    group.rotation.z = time * 0.6;
+    const { ring, glow: glowSprite, flames, radius } = group.userData;
+    ring.material.color.setHex(color);
+    ring.material.opacity = glow * (0.45 + Math.sin(time * 5) * 0.12);
+    glowSprite.material.color.setHex(color);
+    glowSprite.material.opacity = glow * (0.35 + Math.sin(time * 3.6) * 0.1);
+    for (const sprite of flames) {
+      const phase = time * 6 + sprite.userData.phase;
+      const scale = radius * (0.55 + Math.sin(phase) * 0.18) * (0.7 + glow * 0.5);
+      sprite.scale.setScalar(scale);
+      sprite.material.color.setHex(color);
+      sprite.material.opacity = glow * (0.3 + Math.sin(phase * 1.4) * 0.12);
+      const angle = sprite.userData.angle + Math.sin(phase * 0.3) * 0.15;
+      sprite.position.set(
+        Math.cos(angle) * radius * 0.95,
+        Math.sin(angle) * radius * 0.95,
+        0.02,
+      );
+    }
+  }
+
   spawnPowerBurst(position, color) {
     if (!this.powerBursts?.length) return;
     const burst = this.powerBursts.find((item) => item.age >= item.life) || this.powerBursts[0];
@@ -2047,7 +2746,9 @@ class NeonPingPong {
     rim.emissive.setHex(color);
   }
 
-  showHitFeedback(text) {
+  showHitFeedback(text, tone = "") {
+    this.ui.hitFeedback.className = "hit-feedback";
+    if (tone) this.ui.hitFeedback.classList.add(`hit-feedback--${tone}`);
     this.ui.hitFeedback.textContent = text;
     this.ui.hitFeedback.classList.remove("is-visible");
     void this.ui.hitFeedback.offsetWidth;
@@ -2159,6 +2860,18 @@ class NeonPingPong {
         this.tone(170, 0.08, "triangle", 0.035, 90);
         this.tone(900, 0.12, "sine", 0.04, 1320, 0.02);
         break;
+      case "heatUp":
+        this.tone(220, 0.16, "sawtooth", 0.035, 440);
+        this.tone(440, 0.26, "sine", 0.05, 880, 0.08);
+        this.tone(660, 0.3, "sine", 0.035, 990, 0.16);
+        break;
+      case "hardHit":
+        this.tone(120, 0.1, "square", 0.035, 58);
+        this.tone(760, 0.075, "sine", 0.05, 320);
+        break;
+      case "softHit":
+        this.tone(320, 0.065, "sine", 0.05, 230);
+        break;
       case "serve":
         this.tone(230, 0.11, "triangle", 0.11, 420);
         break;
@@ -2207,12 +2920,7 @@ class NeonPingPong {
   }
 
   onResize() {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
-    this.camera.updateProjectionMatrix();
-    const cap = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
-    this.pixelRatio = Math.min(this.pixelRatio, cap);
-    this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.updateViewport();
   }
 
   monitorPerformance() {
@@ -2228,19 +2936,36 @@ class NeonPingPong {
       stats.checks += 1;
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
       this.renderer.setPixelRatio(this.pixelRatio);
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.setSize(this.viewport.width, this.viewport.height);
     }
   }
 
   updateCamera(dt, time) {
+    const framing = this.cameraFraming;
     const sway = this.reducedMotion ? 0 : Math.sin(time * 0.6) * 0.008;
     this.cameraKick = damp(this.cameraKick, 0, 10, dt);
-    this.camera.position.set(
-      this.player.x * 0.04,
-      1.6 + sway + this.cameraKick,
-      3.8,
+    const tracking = this.ball.visible && ["playing", "serve", "point"].includes(this.state);
+    const ballX = tracking ? this.ball.position.x : 0;
+    const ballY = tracking ? this.ball.position.y : 0.5;
+    const follow = 0.04 + framing.narrow * 0.2;
+    const lookFollow = 0.1 + framing.narrow * 0.28;
+    this.cameraX = damp(
+      this.cameraX,
+      clamp(this.player.x * 0.04 + ballX * follow, -1.8, 1.8),
+      4.5,
+      dt,
     );
-    this.cameraTarget.set(this.player.x * 0.02, 0.5 + this.cameraKick * 0.4, -1.4);
+    this.cameraLookX = damp(
+      this.cameraLookX,
+      clamp(this.player.x * 0.02 + ballX * lookFollow, -2.4, 2.4),
+      5,
+      dt,
+    );
+    const lookY = 0.5
+      + this.cameraKick * 0.4
+      + clamp((ballY - 0.5) * (0.08 + framing.narrow * 0.1), -0.25, 0.35);
+    this.camera.position.set(this.cameraX, framing.y + sway + this.cameraKick, framing.z);
+    this.cameraTarget.set(this.cameraLookX, lookY, framing.targetZ);
     this.camera.lookAt(this.cameraTarget);
   }
 
@@ -2274,6 +2999,7 @@ class NeonPingPong {
 
     this.updatePowerBursts(dt);
     this.updateTrail();
+    this.updateHeatVisuals(dt, time);
     this.updateCamera(dt, time);
     if (!this.reducedMotion) {
       this.dust.rotation.y += dt * 0.004;

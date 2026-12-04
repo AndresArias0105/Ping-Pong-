@@ -1,6 +1,6 @@
 # Ping Pong
 
-Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye orbes de poder, registro local de partidos, récords y preferencia de sonido.
+Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye golpes según el movimiento de la pala, orbes de poder, una progresión de combustión que enciende la bola, la red, la arena y las palas, registro local de partidos, récords y preferencia de sonido.
 
 ## Despliegue en Vercel
 
@@ -26,6 +26,15 @@ La entrada es `index.html`; three.js y los módulos se sirven localmente desde `
 
 Inclinar la pala cambia su ángulo y desvía la dirección de la devolución: inclina hacia el lado al que quieras dirigir la bola.
 
+El movimiento de la pala en el momento del golpe también define el tiro:
+
+- **Golpe suave** (pala casi quieta o toque corto) — la bola sale más lenta y cerca de la red.
+- **Golpe fuerte** (movimiento rápido o deslizamiento veloz) — la bola sale más rápida y profunda.
+- **Hacia arriba** — lob alto y lento; **hacia abajo** — drive plano y rápido.
+- **Hacia los lados** — coloca la bola en el lado contrario y añade curva.
+
+En el móvil la cámara se adapta a la pantalla vertical: se aleja, amplía el campo de visión y sigue la bola para que nunca salga del encuadre.
+
 ## Poderes
 
 Durante la partida aparece un orbe sobre la pala de uno de los dos jugadores. El dueño lo activa con su siguiente golpe:
@@ -35,6 +44,19 @@ Durante la partida aparece un orbe sobre la pala de uno de los dos jugadores. El
 - **Eléctrico** — la bola describe una curva fuerte e imprevisible.
 
 El indicador bajo el marcador muestra el poder que lleva cada pala (con «rival» cuando es del bot) o la bola cargada en vuelo. La pala se tiñe del color del orbe mientras lo lleva.
+
+## Combustión
+
+La barra **Combustión** crece con el progreso del partido y con el rally actual. Cada umbral enciende un efecto permanente durante la partida y lo anuncia con un aviso y un sonido:
+
+| Progreso | Efecto |
+| --- | --- |
+| 3 | La bola arde con una estela de fuego. |
+| 5 | La red se enciende con llamas. |
+| 8 | La arena y la mesa se iluminan en tonos cálidos. |
+| 10 | Las palas ganan un aura de fuego. |
+
+La combustión no se apaga entre puntos: solo se reinicia al empezar una partida nueva o volver al menú. La barra alcanza su máximo en 10 para que siempre sepas cuánto falta para el siguiente efecto.
 
 ## Rivales
 
