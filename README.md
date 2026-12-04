@@ -1,6 +1,6 @@
 # Ping Pong
 
-Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye golpes según el movimiento de la pala, orbes de poder, una progresión de combustión que enciende la bola, la red, la arena y las palas, registro local de partidos, récords y preferencia de sonido.
+Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye golpes según el movimiento de la pala, orbes de poder, una racha de pongs que enciende la bola, la red, la arena y las palas, registro local de partidos, récords y preferencia de sonido.
 
 ## Despliegue en Vercel
 
@@ -47,16 +47,19 @@ El indicador bajo el marcador muestra el poder que lleva cada pala (con «rival�
 
 ## Combustión
 
-La barra **Combustión** crece con el progreso del partido y con el rally actual. Cada umbral enciende un efecto permanente durante la partida y lo anuncia con un aviso y un sonido:
+La barra **Racha** (combustión) mide tus pongs consecutivos. Solo cuenta tus golpes: cada saque o devolución válida suma uno, mientras que los golpes del rival no suman.
 
-| Progreso | Efecto |
+- Si el rival gana el punto (fallas la bola, tu golpe toca la red o cae fuera), la racha vuelve a **0** y los efectos se apagan.
+- Si ganas el punto, la racha se conserva y sigue creciendo en el siguiente rally.
+
+| Racha | Efecto |
 | --- | --- |
 | 3 | La bola arde con una estela de fuego. |
 | 5 | La red se enciende con llamas. |
 | 8 | La arena y la mesa se iluminan en tonos cálidos. |
 | 10 | Las palas ganan un aura de fuego. |
 
-La combustión no se apaga entre puntos: solo se reinicia al empezar una partida nueva o volver al menú. La barra alcanza su máximo en 10 para que siempre sepas cuánto falta para el siguiente efecto.
+La barra se llena hasta 10; a partir de ahí se mantiene llena y conserva el aura mientras no falles. Los efectos se reinician al empezar una partida nueva o volver al menú.
 
 ## Rivales
 

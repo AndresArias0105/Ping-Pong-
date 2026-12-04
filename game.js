@@ -94,28 +94,28 @@ const HEAT_TIERS = Object.freeze([
     level: 1,
     threshold: 3,
     key: "ball",
-    kicker: "Combustión 1",
+    kicker: "Racha de 3",
     label: "La bola arde",
   },
   {
     level: 2,
     threshold: 5,
     key: "net",
-    kicker: "Combustión 2",
+    kicker: "Racha de 5",
     label: "La red se enciende",
   },
   {
     level: 3,
     threshold: 8,
     key: "arena",
-    kicker: "Combustión 3",
+    kicker: "Racha de 8",
     label: "La arena se ilumina",
   },
   {
     level: 4,
     threshold: 10,
     key: "aura",
-    kicker: "Combustión máxima",
+    kicker: "Racha de 10",
     label: "Aura de fuego",
   },
 ]);
@@ -293,7 +293,7 @@ class NeonPingPong {
     this.trailColor = 0xd7f171;
     this.nextPowerAt = 0;
     this.heatLevel = 0;
-    this.heatProgress = 0;
+    this.heatStreak = 0;
     this.heatGlow = { ball: 0, net: 0, arena: 0, aura: 0 };
     this.heatToastUntil = 0;
     this.pendingHeatTier = null;
@@ -1548,6 +1548,7 @@ class NeonPingPong {
     this.matchStats.bestRally = Math.max(this.matchStats.bestRally, 1);
     this.ui.rally.textContent = "Rally 1";
     this.bot.attempted = false;
+    this.heatStreak += 1;
     this.updateHeat();
     this.bot.errorOffset = randomNormal() * this.config.bot.error;
     this.launchBall(
@@ -1761,7 +1762,10 @@ class NeonPingPong {
     this.ui.rally.textContent = `Rally ${this.currentRally}`;
     this.bot.attempted = false;
     this.playSound(soundName || (hitter === "player" ? "playerHit" : "botHit"));
-    this.updateHeat();
+    if (hitter === "player") {
+      this.heatStreak += 1;
+      this.updateHeat();
+    }
   }
 
   getPlayerStroke(quality) {
@@ -2097,6 +2101,10 @@ class NeonPingPong {
     this.state = "point";
     this.scores[winner] += 1;
     if (winner === "player") this.matchStats.pointsWon += 1;
+    if (winner === "bot") {
+      this.heatStreak = 0;
+      this.pendingHeatTier = null;
+    }
     this.updateHeat();
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
@@ -2434,14 +2442,12 @@ class NeonPingPong {
   }
 
   updateHeat() {
-    const played = this.scores.player + this.scores.bot;
-    const activity = Math.max(played, this.currentRally);
-    this.heatProgress = Math.max(this.heatProgress || 0, activity);
-    let nextLevel = this.heatLevel;
+    const streak = Math.max(0, this.heatStreak || 0);
+    let nextLevel = 0;
     for (const tier of HEAT_TIERS) {
-      if (activity >= tier.threshold && tier.level > nextLevel) nextLevel = tier.level;
+      if (streak >= tier.threshold) nextLevel = tier.level;
     }
-    if (nextLevel > this.heatLevel) this.applyHeatLevel(nextLevel);
+    if (nextLevel !== this.heatLevel) this.applyHeatLevel(nextLevel);
     this.updateHeatMeter();
   }
 
@@ -2449,6 +2455,14 @@ class NeonPingPong {
     const previous = this.heatLevel;
     this.heatLevel = level;
     this.updateHeatMeter();
+
+    if (level < previous) {
+      this.heatToastUntil = 0;
+      this.pendingHeatTier = null;
+      if (this.ui.heatToast) this.ui.heatToast.hidden = true;
+      return;
+    }
+
     if (!silent && level > previous) {
       const tier = HEAT_TIERS[Math.min(level, HEAT_TIERS.length) - 1];
       if (tier) {
@@ -2465,7 +2479,7 @@ class NeonPingPong {
 
   resetHeat() {
     this.heatLevel = 0;
-    this.heatProgress = 0;
+    this.heatStreak = 0;
     this.heatGlow = { ball: 0, net: 0, arena: 0, aura: 0 };
     this.heatToastUntil = 0;
     this.pendingHeatTier = null;
@@ -2475,13 +2489,14 @@ class NeonPingPong {
 
   updateHeatMeter() {
     if (!this.ui.heatMeter) return;
-    const progress = clamp((this.heatProgress || 0) / 10, 0, 1);
+    const streak = Math.max(0, this.heatStreak || 0);
+    const progress = clamp(streak / 10, 0, 1);
     this.ui.heatFill.style.transform = `scaleX(${progress})`;
     this.ui.heatMeter.dataset.level = String(this.heatLevel || 0);
     this.ui.heatStage.textContent = HEAT_STAGE_NAMES[this.heatLevel] || HEAT_STAGE_NAMES[0];
     this.ui.heatMeter.setAttribute(
       "aria-label",
-      `Combustión ${Math.round(progress * 100)}%. ${HEAT_STAGE_NAMES[this.heatLevel] || HEAT_STAGE_NAMES[0]}`,
+      `Racha de ${streak} pongs. ${HEAT_STAGE_NAMES[this.heatLevel] || HEAT_STAGE_NAMES[0]}`,
     );
   }
 
