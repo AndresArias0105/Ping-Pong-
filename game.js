@@ -22,8 +22,8 @@ const BOT_STYLES = Object.freeze({
   guardian: {
     name: "Muralla",
     styleName: "Defensivo",
-    color: 0x62ddff,
-    cssColor: "#62ddff",
+    color: 0x79cfe8,
+    cssColor: "#79cfe8",
     speed: 2.55,
     reach: 0.42,
     error: 0.18,
@@ -33,8 +33,8 @@ const BOT_STYLES = Object.freeze({
   viper: {
     name: "Viper",
     styleName: "Agresivo",
-    color: 0xff7183,
-    cssColor: "#ff7183",
+    color: 0xef7d87,
+    cssColor: "#ef7d87",
     speed: 3.9,
     reach: 0.36,
     error: 0.28,
@@ -44,8 +44,8 @@ const BOT_STYLES = Object.freeze({
   nexus: {
     name: "Nébula",
     styleName: "Caótico",
-    color: 0xb896ff,
-    cssColor: "#b896ff",
+    color: 0xb7a0d8,
+    cssColor: "#b7a0d8",
     speed: 3.25,
     reach: 0.38,
     error: 0.4,
@@ -350,7 +350,7 @@ class NeonPingPong {
 
     const outerRing = new THREE.Mesh(
       new THREE.TorusGeometry(3.12, 0.008, 6, 100),
-      new THREE.MeshBasicMaterial({ color: 0x62ddff, transparent: true, opacity: 0.09 }),
+      new THREE.MeshBasicMaterial({ color: 0x79cfe8, transparent: true, opacity: 0.09 }),
     );
     outerRing.position.copy(ring.position);
     arena.add(outerRing);
@@ -359,7 +359,7 @@ class NeonPingPong {
     for (const side of [-1, 1]) {
       const lightBar = new THREE.Mesh(
         new THREE.BoxGeometry(0.025, 2.8, 0.025),
-        new THREE.MeshBasicMaterial({ color: side < 0 ? 0x62ddff : 0xb896ff, transparent: true, opacity: 0.5 }),
+        new THREE.MeshBasicMaterial({ color: side < 0 ? 0x79cfe8 : 0xb7a0d8, transparent: true, opacity: 0.5 }),
       );
       lightBar.position.set(side * 4.6, 0.7, -4.8);
       arena.add(lightBar);
@@ -504,7 +504,7 @@ class NeonPingPong {
 
   createPaddles() {
     this.player = {
-      paddle: this.createPaddle(0xd94b5d, 0xceff5a),
+      paddle: this.createPaddle(0xd94b5d, 0xd7f171),
       x: 0,
       y: 0.72,
       swingAge: 1,
@@ -578,7 +578,7 @@ class NeonPingPong {
     const trailGeometry = new THREE.SphereGeometry(TABLE.ballRadius * 0.72, 10, 8);
     for (let i = 0; i < 12; i += 1) {
       const material = new THREE.MeshBasicMaterial({
-        color: 0xceff5a,
+        color: 0xd7f171,
         transparent: true,
         opacity: (1 - i / 12) * 0.16,
         depthWrite: false,
@@ -1108,7 +1108,7 @@ class NeonPingPong {
     }
 
     this.registerHit("player");
-    this.setTrailColor(0xceff5a);
+    this.setTrailColor(0xd7f171);
     this.cameraKick = quality === "perfect" ? 0.055 : 0.028;
     this.showHitFeedback(quality === "perfect" ? "¡Perfecto!" : quality === "block" ? "Bloqueo" : "Buen golpe");
     if (quality === "perfect") this.playSound("perfect");
@@ -1171,7 +1171,7 @@ class NeonPingPong {
       if (netY < TABLE.netHeight + TABLE.ballRadius * 0.55) {
         const winner = this.lastHitter === "player" ? "bot" : "player";
         this.ball.position.y = Math.max(TABLE.ballRadius, netY);
-        this.awardPoint(winner, this.lastHitter === "player" ? "La red detuvo tu ataque" : "El fantasma besó la red");
+        this.awardPoint(winner, "La bola tocó la red");
         return;
       }
     }
@@ -1191,8 +1191,8 @@ class NeonPingPong {
         this.ball.position.set(bounceX, TABLE.ballRadius, bounceZ);
         const winner = this.validBounce ? this.lastHitter : (this.lastHitter === "player" ? "bot" : "player");
         const reason = this.validBounce
-          ? (this.lastHitter === "player" ? "El fantasma no llegó" : "Devolución fuera de tu alcance")
-          : (this.lastHitter === "player" ? "Tu tiro se marchó largo" : "El fantasma falló el tiro");
+          ? (this.lastHitter === "player" ? "El rival no llegó" : "No llegaste a la bola")
+          : (this.lastHitter === "player" ? "Tu devolución se fue fuera" : "La devolución rival se fue fuera");
         this.awardPoint(winner, reason);
         return;
       }
@@ -1203,7 +1203,7 @@ class NeonPingPong {
 
       if (side !== expectedSide) {
         const winner = this.lastHitter === "player" ? "bot" : "player";
-        this.awardPoint(winner, this.lastHitter === "player" ? "El rebote cayó en tu campo" : "Nébula perdió la medida");
+        this.awardPoint(winner, this.lastHitter === "player" ? "El rebote cayó en tu campo" : "La bola no cruzó la red");
         return;
       }
 
@@ -1277,7 +1277,7 @@ class NeonPingPong {
       || this.ball.position.y < -1.25
     ) {
       const winner = this.validBounce ? this.lastHitter : (this.lastHitter === "player" ? "bot" : "player");
-      this.awardPoint(winner, winner === "player" ? "El fantasma perdió la bola" : "La bola quedó fuera de alcance");
+      this.awardPoint(winner, winner === "player" ? "Bola fuera" : "No llegaste a la bola");
     }
   }
 
@@ -1344,10 +1344,10 @@ class NeonPingPong {
     this.saveDatabase();
 
     this.ui.endEyebrow.textContent = won ? "Victoria" : "Fin del partido";
-    this.ui.endTitle.textContent = won ? "¡La mesa es tuya!" : "El fantasma se llevó esta";
+    this.ui.endTitle.textContent = won ? "Has ganado" : `Ha ganado ${this.config.bot.name}`;
     this.ui.endSummary.textContent = won
-      ? `${this.config.nickname}, has derrotado a ${this.config.bot.name}. La revancha ya tiene fecha.`
-      : `${this.config.nickname}, ${this.config.bot.name} ganó esta vez. Ajusta el timing y vuelve a intentarlo.`;
+      ? `${this.config.nickname}, has ganado a ${this.config.bot.name}.`
+      : `${this.config.nickname}, ${this.config.bot.name} ha ganado la partida.`;
     this.ui.finalPlayerScore.textContent = this.scores.player;
     this.ui.finalBotScore.textContent = this.scores.bot;
     this.ui.endBestRally.textContent = this.matchStats.bestRally;
@@ -1498,7 +1498,7 @@ class NeonPingPong {
     if (!matches.length) {
       const empty = document.createElement("li");
       empty.className = "empty-history";
-      empty.textContent = "Tu primer marcador aparecerá aquí.";
+      empty.textContent = "Todavía no hay partidas.";
       this.ui.history.append(empty);
       return;
     }
