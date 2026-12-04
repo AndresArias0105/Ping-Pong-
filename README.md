@@ -49,17 +49,17 @@ El indicador bajo el marcador muestra el poder que lleva cada pala (con «rival�
 
 La barra **Racha** (combustión) mide tus pongs consecutivos. Solo cuenta tus golpes: cada saque o devolución válida suma uno, mientras que los golpes del rival no suman.
 
-- Si el rival gana el punto (fallas la bola, tu golpe toca la red o cae fuera), la racha vuelve a **0** y los efectos se apagan.
-- Si ganas el punto, la racha se conserva y sigue creciendo en el siguiente rally.
+- La racha solo dura un rally: cuando termina el punto (lo ganes o lo pierdas) vuelve a **0** y los efectos se apagan.
+- Para mantenerla, encadena tus golpes dentro del mismo rally.
 
 | Racha | Efecto |
 | --- | --- |
-| 3 | La bola arde con una estela de fuego. |
-| 5 | La red se enciende con llamas. |
+| 3 | La bola arde con llamas animadas, brasas y estela de fuego. |
+| 5 | La red se enciende con una cortina de llamas y chispas. |
 | 8 | La arena y la mesa se iluminan en tonos cálidos. |
-| 10 | Las palas ganan un aura de fuego. |
+| 10 | Las palas ganan un aura de fuego pegada a su silueta. |
 
-La barra se llena hasta 10; a partir de ahí se mantiene llena y conserva el aura mientras no falles. Los efectos se reinician al empezar una partida nueva o volver al menú.
+La barra se llena hasta 10; a partir de ahí se mantiene llena y conserva el aura hasta que termine el rally. La bola y la red usan llamas animadas por shader, y el aura de las palas se dibuja como un contorno de fuego pegado a su silueta. Los efectos también se reinician al empezar una partida nueva o volver al menú.
 
 ## Rivales
 

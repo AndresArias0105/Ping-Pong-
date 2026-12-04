@@ -160,26 +160,169 @@ function randomNormal() {
   return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
 }
 
-function createFlameTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 96;
-  const context = canvas.getContext("2d");
-  context.clearRect(0, 0, 64, 96);
-  const gradient = context.createRadialGradient(32, 66, 2, 32, 62, 58);
-  gradient.addColorStop(0, "rgba(255, 255, 238, 1)");
-  gradient.addColorStop(0.22, "rgba(255, 226, 132, 0.95)");
-  gradient.addColorStop(0.52, "rgba(255, 132, 42, 0.55)");
-  gradient.addColorStop(1, "rgba(255, 44, 0, 0)");
-  context.fillStyle = gradient;
-  context.beginPath();
-  context.moveTo(32, 4);
-  context.bezierCurveTo(54, 30, 60, 64, 32, 92);
-  context.bezierCurveTo(4, 64, 10, 30, 32, 4);
-  context.fill();
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
+const FIRE_VERTEX_SHADER = `
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const FIRE_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uSeed;
+  uniform float uIntensity;
+  uniform vec3 uHot;
+  uniform vec3 uMid;
+  uniform vec3 uCool;
+  varying vec2 vUv;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbm(vec2 p) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    for (int i = 0; i < 4; i++) {
+      value += amplitude * noise(p);
+      p = p * 2.03 + vec2(1.7, 9.2);
+      amplitude *= 0.5;
+    }
+    return value;
+  }
+
+  void main() {
+    vec2 uv = vUv;
+    float y = uv.y;
+    float t = uTime * 1.7 + uSeed;
+
+    float n1 = fbm(vec2(uv.x * 3.0 + uSeed, y * 2.1 - t));
+    float n2 = fbm(vec2(uv.x * 6.5 - uSeed * 0.6, y * 4.6 - t * 1.6));
+    float n3 = fbm(vec2(uv.x * 10.0 + uSeed * 1.4, y * 7.0 - t * 2.2));
+
+    float center = 0.5 + sin(y * 5.0 + t * 1.3) * 0.05 + (n1 - 0.5) * 0.16 * y;
+    float taper = mix(0.42, 0.015, pow(y, 0.7));
+    float width = taper * (0.35 + n2 * 0.7 + n3 * 0.35);
+    float edge = abs(uv.x - center) / max(width, 0.001);
+    float body = 1.0 - smoothstep(0.3, 1.0, edge);
+    float center2 = center + (n3 - 0.5) * 0.22;
+    float body2 = 1.0 - smoothstep(0.2, 1.0, abs(uv.x - center2) / max(width * 0.62, 0.001));
+    body = max(body, body2 * 0.8);
+
+    float base = smoothstep(0.0, 0.08, y);
+    float tipStart = 0.26 + n1 * 0.42 + n3 * 0.12;
+    float tip = 1.0 - smoothstep(tipStart, 1.0, y);
+
+    float tongues = smoothstep(0.32, 0.62, n2 + n3 * 0.45);
+    float density = body * base * tip * (0.2 + tongues);
+    density = clamp(density, 0.0, 1.0);
+
+    float detail = fbm(vec2(uv.x * 13.0 + uSeed * 2.0, y * 9.0 - t * 2.8));
+    float heat = clamp((1.0 - y) * 1.25 + (1.0 - edge) * 0.2, 0.0, 1.0);
+    vec3 color = mix(uCool, uMid, smoothstep(0.12, 0.62, heat));
+    color = mix(color, uHot, smoothstep(0.68, 0.96, heat));
+
+    float alpha = smoothstep(0.16, 0.6, density * (0.72 + detail * 0.56));
+    alpha *= 1.0 - smoothstep(0.55, 1.0, y);
+    alpha *= uIntensity;
+    if (alpha < 0.02) discard;
+
+    gl_FragColor = vec4(color, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const AURA_VERTEX_SHADER = `
+  varying vec3 vNormalW;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+
+  void main() {
+    vLocalPos = position;
+    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPosition.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const AURA_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform float uGain;
+  uniform vec3 uColor;
+  uniform vec3 uHotColor;
+  varying vec3 vNormalW;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+
+  void main() {
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), viewDir)), 2.0);
+    float flicker = 0.78 + 0.22 * sin(uTime * 15.0 + vLocalPos.y * 24.0 + vLocalPos.x * 13.0);
+    float heightHeat = clamp(0.55 + vLocalPos.y * 1.2, 0.0, 1.0);
+    vec3 baseColor = mix(uColor, uHotColor, heightHeat * 0.55);
+    vec3 color = mix(baseColor, uHotColor, clamp(fresnel * 1.3, 0.0, 1.0));
+    float alpha = uOpacity * uGain * (0.16 + fresnel * 1.55) * flicker;
+    if (alpha < 0.005) discard;
+
+    gl_FragColor = vec4(color, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function createFireMaterial({ seed = 0, intensity = 1, hot = 0xffb020, mid = 0xff4a00, cool = 0x8a0800 } = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSeed: { value: seed },
+      uIntensity: { value: intensity },
+      uHot: { value: new THREE.Color(hot) },
+      uMid: { value: new THREE.Color(mid) },
+      uCool: { value: new THREE.Color(cool) },
+    },
+    vertexShader: FIRE_VERTEX_SHADER,
+    fragmentShader: FIRE_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+function createAuraMaterial(color, side = THREE.BackSide, gain = 1) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uGain: { value: gain },
+      uColor: { value: new THREE.Color(color) },
+      uHotColor: { value: new THREE.Color(0xffb020) },
+    },
+    vertexShader: AURA_VERTEX_SHADER,
+    fragmentShader: AURA_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side,
+  });
 }
 
 class NeonPingPong {
@@ -727,6 +870,53 @@ class NeonPingPong {
     grip.position.y = -0.49;
     group.add(grip);
 
+    const auraHullMaterial = createAuraMaterial(rimColor, THREE.BackSide);
+    const auraRingMaterial = createAuraMaterial(rimColor, THREE.DoubleSide);
+    const auraOuterMaterial = createAuraMaterial(0xff4a00, THREE.BackSide, 0.42);
+    auraOuterMaterial.userData.keepColor = true;
+    const aura = new THREE.Group();
+    aura.visible = false;
+    const hullSegments = this.lowPower ? 20 : 36;
+
+    const bodyHull = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.338, 0.338, 0.105, hullSegments),
+      auraHullMaterial,
+    );
+    bodyHull.rotation.x = Math.PI / 2;
+    aura.add(bodyHull);
+
+    const handleHull = new THREE.Mesh(
+      new THREE.BoxGeometry(0.162, 0.44, 0.135),
+      auraHullMaterial,
+    );
+    handleHull.position.y = -0.4;
+    aura.add(handleHull);
+
+    const outerBodyHull = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.365, 0.365, 0.14, hullSegments),
+      auraOuterMaterial,
+    );
+    outerBodyHull.rotation.x = Math.PI / 2;
+    aura.add(outerBodyHull);
+
+    const outerHandleHull = new THREE.Mesh(
+      new THREE.BoxGeometry(0.185, 0.47, 0.165),
+      auraOuterMaterial,
+    );
+    outerHandleHull.position.y = -0.4;
+    aura.add(outerHandleHull);
+
+    const rimGlow = new THREE.Mesh(
+      new THREE.TorusGeometry(0.34, 0.018, 6, hullSegments * 2),
+      auraRingMaterial,
+    );
+    aura.add(rimGlow);
+
+    group.add(aura);
+    group.userData.aura = {
+      group: aura,
+      materials: [auraHullMaterial, auraRingMaterial, auraOuterMaterial],
+    };
     group.userData.faceMaterials = [front.material, back.material];
     group.userData.rimMaterial = rimMaterial;
     return group;
@@ -973,31 +1163,41 @@ class NeonPingPong {
   }
 
   createHeatVisuals() {
-    this.flameTexture = createFlameTexture();
+    this.firePlaneGeometry = new THREE.PlaneGeometry(1, 1);
 
     this.ballFlameGroup = new THREE.Group();
     this.ballFlameGroup.visible = false;
     this.scene.add(this.ballFlameGroup);
-    this.ballFlameSprites = [];
-    const ballFlameCount = this.lowPower ? 4 : 7;
+    this.ballFlames = [];
+    const ballFlameCount = this.lowPower ? 5 : 8;
     for (let i = 0; i < ballFlameCount; i += 1) {
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.flameTexture,
-          color: 0xff8a3d,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
+      const material = createFireMaterial({
+        seed: random(0, 40),
+        intensity: 0,
+        hot: 0xffc040,
+        mid: 0xff5408,
+        cool: 0x8a0800,
+      });
+      const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
+      const angle = random(-0.4, 0.4);
+      const width = random(0.22, 0.38);
+      const height = random(0.36, 0.6);
+      mesh.position.set(
+        random(-0.09, 0.09),
+        random(-0.02, 0.07),
+        random(-0.05, 0.05),
       );
-      const angle = (i / ballFlameCount) * Math.PI * 2;
-      sprite.position.set(Math.cos(angle) * 0.12, random(-0.03, 0.08), Math.sin(angle) * 0.12);
-      sprite.scale.setScalar(random(0.22, 0.36));
-      sprite.userData.phase = random(0, Math.PI * 2);
-      sprite.userData.baseScale = random(0.22, 0.36);
-      this.ballFlameGroup.add(sprite);
-      this.ballFlameSprites.push(sprite);
+      mesh.scale.set(width, height, 1);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 4;
+      this.ballFlameGroup.add(mesh);
+      this.ballFlames.push({
+        mesh,
+        angle,
+        phase: random(0, Math.PI * 2),
+        baseWidth: width,
+        baseHeight: height,
+      });
     }
 
     this.ballFlameCore = new THREE.Sprite(
@@ -1010,99 +1210,110 @@ class NeonPingPong {
         depthWrite: false,
       }),
     );
-    this.ballFlameCore.scale.set(0.9, 0.9, 1);
+    this.ballFlameCore.scale.set(0.62, 0.62, 1);
     this.ballFlameGroup.add(this.ballFlameCore);
 
     this.netFlameGroup = new THREE.Group();
     this.netFlameGroup.visible = false;
     this.scene.add(this.netFlameGroup);
-    this.netFlameSprites = [];
-    const netFlameCount = this.lowPower ? 9 : 16;
+    this.netFlames = [];
+    const netFlameCount = this.lowPower ? 12 : 22;
     for (let i = 0; i < netFlameCount; i += 1) {
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.flameTexture,
-          color: 0xff7a33,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      const x = THREE.MathUtils.lerp(
-        -TABLE.width / 2 - 0.02,
-        TABLE.width / 2 + 0.02,
-        netFlameCount === 1 ? 0.5 : i / (netFlameCount - 1),
-      );
-      sprite.position.set(x, TABLE.netHeight + 0.02, random(-0.03, 0.03));
-      sprite.scale.set(0.26, 0.52, 1);
-      sprite.userData.phase = random(0, Math.PI * 2);
-      sprite.userData.speed = random(0.4, 1.2);
-      this.netFlameGroup.add(sprite);
-      this.netFlameSprites.push(sprite);
+      const material = createFireMaterial({
+        seed: random(0, 40),
+        intensity: 0,
+        hot: 0xffb020,
+        mid: 0xff4a00,
+        cool: 0x7a0600,
+      });
+      const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
+      const t = netFlameCount === 1 ? 0.5 : i / (netFlameCount - 1);
+      const x = THREE.MathUtils.lerp(-TABLE.width / 2 - 0.02, TABLE.width / 2 + 0.02, t)
+        + random(-0.035, 0.035);
+      const width = random(0.12, 0.3);
+      const height = random(0.26, 0.76);
+      mesh.position.set(x, TABLE.netHeight + height * 0.42, random(-0.05, 0.05));
+      mesh.scale.set(width, height, 1);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 4;
+      this.netFlameGroup.add(mesh);
+      this.netFlames.push({
+        mesh,
+        phase: random(0, Math.PI * 2),
+        speed: random(0.4, 1.2),
+        baseWidth: width,
+        baseHeight: height,
+      });
     }
 
     this.netHeatLight = new THREE.PointLight(0xff6a2a, 0, 5, 2);
     this.netHeatLight.position.set(0, TABLE.netHeight + 0.25, 0);
     this.scene.add(this.netHeatLight);
 
-    this.playerAura = this.createPaddleAura(0xffb347, 0.36);
-    this.botAura = this.createPaddleAura(0xff7a3d, 0.52);
+    this.netGlowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(TABLE.width + 0.4, 1.1),
+      new THREE.MeshBasicMaterial({
+        map: this.glowTexture,
+        color: 0xff6a20,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.netGlowPlane.position.set(0, TABLE.netHeight + 0.35, 0);
+    this.netGlowPlane.renderOrder = 3;
+    this.netGlowPlane.visible = false;
+    this.scene.add(this.netGlowPlane);
+
+    this.netEmbers = this.createEmbers(this.lowPower ? 10 : 22, {
+      width: TABLE.width + 0.1,
+      yMin: TABLE.netHeight,
+      yMax: TABLE.netHeight + 1.1,
+      depth: 0.14,
+      size: 0.05,
+      color: 0xff8a30,
+    });
+    this.scene.add(this.netEmbers.points);
+
+    this.ballEmbers = this.createEmbers(this.lowPower ? 6 : 12, {
+      width: 0.24,
+      yMin: -0.05,
+      yMax: 0.5,
+      depth: 0.18,
+      size: 0.032,
+      color: 0xffa040,
+    });
+    this.ballFlameGroup.add(this.ballEmbers.points);
   }
 
-  createPaddleAura(color, radius) {
-    const group = new THREE.Group();
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(radius, 0.018, 6, this.lowPower ? 24 : 48),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    group.add(ring);
-
-    const glow = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    glow.scale.setScalar(radius * 3.4);
-    group.add(glow);
-
-    const flames = [];
-    const flameCount = this.lowPower ? 3 : 5;
-    for (let i = 0; i < flameCount; i += 1) {
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.flameTexture,
-          color,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      const angle = (i / flameCount) * Math.PI * 2;
-      sprite.position.set(Math.cos(angle) * radius * 0.95, Math.sin(angle) * radius * 0.95, 0.02);
-      sprite.scale.setScalar(radius * 0.9);
-      sprite.userData.phase = random(0, Math.PI * 2);
-      sprite.userData.angle = angle;
-      group.add(sprite);
-      flames.push(sprite);
+  createEmbers(count, { width, yMin, yMax, depth, size, color }) {
+    const positions = new Float32Array(count * 3);
+    const speeds = new Float32Array(count);
+    const phases = new Float32Array(count);
+    for (let i = 0; i < count; i += 1) {
+      positions[i * 3] = random(-width / 2, width / 2);
+      positions[i * 3 + 1] = random(yMin, yMax);
+      positions[i * 3 + 2] = random(-depth / 2, depth / 2);
+      speeds[i] = random(0.2, 0.6);
+      phases[i] = random(0, Math.PI * 2);
     }
-
-    group.visible = false;
-    group.userData = { ring, glow, flames, radius, baseColor: new THREE.Color(color) };
-    this.scene.add(group);
-    return group;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.PointsMaterial({
+      map: this.glowTexture,
+      color,
+      size,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const points = new THREE.Points(geometry, material);
+    points.frustumCulled = false;
+    points.visible = false;
+    return { points, positions, speeds, phases, geometry, material };
   }
 
   bindEvents() {
@@ -2101,10 +2312,8 @@ class NeonPingPong {
     this.state = "point";
     this.scores[winner] += 1;
     if (winner === "player") this.matchStats.pointsWon += 1;
-    if (winner === "bot") {
-      this.heatStreak = 0;
-      this.pendingHeatTier = null;
-    }
+    this.heatStreak = 0;
+    this.pendingHeatTier = null;
     this.updateHeat();
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
@@ -2521,10 +2730,10 @@ class NeonPingPong {
       arena: this.heatLevel >= 3 ? 1 : 0,
       aura: this.heatLevel >= 4 ? 1 : 0,
     };
-    this.heatGlow.ball = damp(this.heatGlow.ball, targets.ball, 3.2, dt);
-    this.heatGlow.net = damp(this.heatGlow.net, targets.net, 2.6, dt);
-    this.heatGlow.arena = damp(this.heatGlow.arena, targets.arena, 1.8, dt);
-    this.heatGlow.aura = damp(this.heatGlow.aura, targets.aura, 2.2, dt);
+    this.heatGlow.ball = damp(this.heatGlow.ball, targets.ball, targets.ball > this.heatGlow.ball ? 3.2 : 8, dt);
+    this.heatGlow.net = damp(this.heatGlow.net, targets.net, targets.net > this.heatGlow.net ? 2.6 : 7, dt);
+    this.heatGlow.arena = damp(this.heatGlow.arena, targets.arena, targets.arena > this.heatGlow.arena ? 1.8 : 5.5, dt);
+    this.heatGlow.aura = damp(this.heatGlow.aura, targets.aura, targets.aura > this.heatGlow.aura ? 2.2 : 7, dt);
 
     const ballGlow = this.heatGlow.ball;
     const netGlow = this.heatGlow.net;
@@ -2537,24 +2746,46 @@ class NeonPingPong {
       this.ballFlameGroup.visible = ballGlow > 0.01;
       if (this.ballFlameGroup.visible) {
         this.ballFlameGroup.position.copy(this.ball.position);
-        const flameColor = power?.color ?? 0xff7a2f;
-        for (const sprite of this.ballFlameSprites) {
-          const phase = time * (7 + sprite.userData.phase * 0.1) + sprite.userData.phase;
-          const scale = sprite.userData.baseScale
-            * (0.7 + ballGlow * 0.7)
-            * (0.8 + Math.sin(phase) * 0.18);
-          sprite.scale.set(scale, scale * 1.25, 1);
-          sprite.material.opacity = ballGlow * (0.32 + Math.sin(phase * 1.7) * 0.12);
-          sprite.material.color.setHex(flameColor);
-          sprite.position.x = Math.cos(phase * 0.8 + sprite.userData.phase) * 0.12;
-          sprite.position.y = 0.03 + Math.sin(phase * 0.9) * 0.06;
-          sprite.position.z = Math.sin(phase * 0.7 + sprite.userData.phase) * 0.12;
+        const flameColor = power?.color ?? 0xff5408;
+        const coolColor = power?.color ?? 0x8a0800;
+        for (const flame of this.ballFlames) {
+          const phase = time * 8.5 + flame.phase;
+          const sway = Math.sin(phase * 0.9) * 0.16;
+          flame.mesh.quaternion.copy(this.camera.quaternion);
+          flame.mesh.rotateZ(flame.angle + sway);
+          flame.mesh.scale.set(
+            flame.baseWidth * (0.82 + ballGlow * 0.35),
+            flame.baseHeight * (0.82 + ballGlow * 0.4) * (0.9 + Math.sin(phase * 1.35) * 0.12),
+            1,
+          );
+          const uniforms = flame.mesh.material.uniforms;
+          uniforms.uTime.value = time + flame.phase;
+          uniforms.uIntensity.value = ballGlow * (0.82 + Math.sin(phase * 1.7) * 0.14);
+          uniforms.uMid.value.setHex(flameColor);
+          uniforms.uCool.value.setHex(coolColor);
         }
         if (this.ballFlameCore) {
           this.ballFlameCore.material.color.setHex(flameColor);
-          this.ballFlameCore.material.opacity = ballGlow * (0.35 + flicker * 0.2);
-          this.ballFlameCore.scale.setScalar(0.7 + Math.sin(time * 8) * 0.06);
+          this.ballFlameCore.material.opacity = ballGlow * (0.3 + flicker * 0.18);
+          this.ballFlameCore.scale.setScalar(0.58 + Math.sin(time * 8) * 0.05);
         }
+        if (this.ballEmbers) {
+          const embers = this.ballEmbers;
+          embers.points.visible = true;
+          for (let i = 0; i < embers.speeds.length; i += 1) {
+            embers.positions[i * 3 + 1] += embers.speeds[i] * dt * 0.9;
+            embers.positions[i * 3] += Math.sin(time * 2.4 + embers.phases[i]) * dt * 0.16;
+            if (embers.positions[i * 3 + 1] > 0.55) {
+              embers.positions[i * 3 + 1] = -0.05;
+              embers.positions[i * 3] = random(-0.12, 0.12);
+              embers.positions[i * 3 + 2] = random(-0.09, 0.09);
+            }
+          }
+          embers.geometry.attributes.position.needsUpdate = true;
+          embers.material.opacity = ballGlow * 0.85;
+        }
+      } else if (this.ballEmbers) {
+        this.ballEmbers.points.visible = false;
       }
     }
 
@@ -2580,17 +2811,43 @@ class NeonPingPong {
     if (this.netFlameGroup) {
       this.netFlameGroup.visible = netGlow > 0.01;
       if (this.netFlameGroup.visible) {
-        for (const sprite of this.netFlameSprites) {
-          const phase = time * (5.5 + sprite.userData.speed) + sprite.userData.phase;
-          const flameFlicker = 0.75 + Math.sin(phase) * 0.2 + Math.sin(phase * 2.7) * 0.08;
-          sprite.scale.set(
-            0.26 * (0.7 + netGlow * 0.5),
-            0.55 * flameFlicker * (0.7 + netGlow * 0.6),
+        for (const flame of this.netFlames) {
+          const phase = time * (5.5 + flame.speed) + flame.phase;
+          const flameFlicker = 0.8 + Math.sin(phase) * 0.18 + Math.sin(phase * 2.3) * 0.06;
+          flame.mesh.quaternion.copy(this.camera.quaternion);
+          flame.mesh.rotateZ(Math.sin(phase * 0.7) * 0.1);
+          flame.mesh.scale.set(
+            flame.baseWidth * (0.8 + netGlow * 0.35),
+            flame.baseHeight * flameFlicker * (0.75 + netGlow * 0.45),
             1,
           );
-          sprite.material.opacity = netGlow * (0.35 + flameFlicker * 0.2);
-          sprite.position.y = TABLE.netHeight + 0.03 + Math.sin(phase * 0.8) * 0.03;
+          const uniforms = flame.mesh.material.uniforms;
+          uniforms.uTime.value = time + flame.phase;
+          uniforms.uIntensity.value = netGlow * (0.82 + Math.sin(phase * 1.6) * 0.16);
         }
+      }
+    }
+
+    if (this.netGlowPlane) {
+      this.netGlowPlane.visible = netGlow > 0.01;
+      this.netGlowPlane.material.opacity = netGlow * 0.22;
+    }
+
+    if (this.netEmbers) {
+      const embers = this.netEmbers;
+      embers.points.visible = netGlow > 0.01;
+      if (embers.points.visible) {
+        for (let i = 0; i < embers.speeds.length; i += 1) {
+          embers.positions[i * 3 + 1] += embers.speeds[i] * dt * (0.8 + netGlow * 0.5);
+          embers.positions[i * 3] += Math.sin(time * 1.8 + embers.phases[i]) * dt * 0.12;
+          if (embers.positions[i * 3 + 1] > TABLE.netHeight + 1.15) {
+            embers.positions[i * 3 + 1] = TABLE.netHeight + random(0, 0.04);
+            embers.positions[i * 3] = random(-TABLE.width / 2, TABLE.width / 2);
+            embers.positions[i * 3 + 2] = random(-0.06, 0.06);
+          }
+        }
+        embers.geometry.attributes.position.needsUpdate = true;
+        embers.material.opacity = netGlow * 0.8;
       }
     }
 
@@ -2671,8 +2928,8 @@ class NeonPingPong {
       if (this.outerRing) this.outerRing.material.opacity = 0.09;
     }
 
-    this.updatePaddleAura(this.playerAura, this.player.paddle, auraGlow, time, 0xffb347);
-    this.updatePaddleAura(this.botAura, this.bot.paddle, auraGlow, time + 1.7, 0xff7a3d);
+    this.updatePaddleAura(this.player.paddle, auraGlow, time, 0xff6a10);
+    this.updatePaddleAura(this.bot.paddle, auraGlow, time + 1.7, 0xff5a08);
 
     if (this.playerGlow) {
       this.playerGlow.position.set(
@@ -2681,8 +2938,8 @@ class NeonPingPong {
         this.player.paddle.position.z + 0.03,
       );
       this.playerGlow.material.color.setHex(auraGlow > 0.1 ? 0xffb347 : 0xd7f171);
-      this.playerGlow.material.opacity = 0.12 + auraGlow * 0.35;
-      this.playerGlow.scale.setScalar(0.9 + auraGlow * 0.5);
+      this.playerGlow.material.opacity = 0.12 + auraGlow * 0.16;
+      this.playerGlow.scale.setScalar(0.9 + auraGlow * 0.22);
     }
 
     if (this.heatToastUntil && performance.now() > this.heatToastUntil) {
@@ -2691,30 +2948,15 @@ class NeonPingPong {
     }
   }
 
-  updatePaddleAura(group, paddle, glow, time, color) {
-    if (!group) return;
-    group.visible = glow > 0.01;
-    if (!group.visible) return;
-    group.position.copy(paddle.position);
-    group.scale.setScalar((paddle.scale.x || 1) * (0.85 + glow * 0.35));
-    group.rotation.z = time * 0.6;
-    const { ring, glow: glowSprite, flames, radius } = group.userData;
-    ring.material.color.setHex(color);
-    ring.material.opacity = glow * (0.45 + Math.sin(time * 5) * 0.12);
-    glowSprite.material.color.setHex(color);
-    glowSprite.material.opacity = glow * (0.35 + Math.sin(time * 3.6) * 0.1);
-    for (const sprite of flames) {
-      const phase = time * 6 + sprite.userData.phase;
-      const scale = radius * (0.55 + Math.sin(phase) * 0.18) * (0.7 + glow * 0.5);
-      sprite.scale.setScalar(scale);
-      sprite.material.color.setHex(color);
-      sprite.material.opacity = glow * (0.3 + Math.sin(phase * 1.4) * 0.12);
-      const angle = sprite.userData.angle + Math.sin(phase * 0.3) * 0.15;
-      sprite.position.set(
-        Math.cos(angle) * radius * 0.95,
-        Math.sin(angle) * radius * 0.95,
-        0.02,
-      );
+  updatePaddleAura(paddle, glow, time, color) {
+    const aura = paddle.userData.aura;
+    if (!aura) return;
+    aura.group.visible = glow > 0.01;
+    if (!aura.group.visible) return;
+    for (const material of aura.materials) {
+      material.uniforms.uTime.value = time;
+      material.uniforms.uOpacity.value = glow;
+      if (!material.userData.keepColor) material.uniforms.uColor.value.setHex(color);
     }
   }
 
