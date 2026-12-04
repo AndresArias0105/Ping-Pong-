@@ -28,7 +28,7 @@
       <canvas
         id="gameCanvas"
         tabindex="0"
-        aria-label="Arena de ping pong en primera persona. Mueve el ratón o arrastra para colocar la pala; haz clic o pulsa espacio para golpear."
+        aria-label="Arena de ping pong en primera persona. Mueve el ratón o arrastra para colocar la pala; haz clic o pulsa espacio para golpear. En móvil, desliza la pala hacia la bola para golpear."
       ></canvas>
 
       <header id="gameHud" class="game-hud" hidden>
@@ -187,11 +187,15 @@
         <strong id="pointTitle">Punto ganado</strong>
       </div>
       <div id="hitFeedback" class="hit-feedback" aria-hidden="true"></div>
+      <div id="powerStatus" class="power-status" role="status" aria-live="polite" hidden>
+        <span class="power-status__dot" aria-hidden="true"></span>
+        <span id="powerStatusText">Bola de fuego</span>
+      </div>
 
       <button id="mobileHit" class="mobile-hit" type="button" aria-label="Golpear la bola" hidden>
         Golpear
       </button>
-      <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Toca para golpear</div>
+      <div class="mobile-hint" id="mobileHint" hidden>Arrastra para mover · Desliza para golpear</div>
 
       <section id="pauseScreen" class="modal-screen" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
         <div class="modal-card modal-card--compact">

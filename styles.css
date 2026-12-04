@@ -778,6 +778,33 @@ kbd {
   animation: hit-feedback 650ms ease both;
 }
 
+.power-status {
+  position: fixed;
+  z-index: 4;
+  top: calc(max(18px, env(safe-area-inset-top)) + 78px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: rgba(11, 13, 16, 0.86);
+  font-size: 0.66rem;
+  font-weight: 600;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: prompt-in 160ms ease both;
+}
+
+.power-status__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--power-color, var(--accent));
+}
+
 /* Modales */
 
 .modal-screen {
@@ -1069,6 +1096,12 @@ kbd {
   .match-meta {
     top: calc(max(13px, env(safe-area-inset-top)) + 48px);
     font-size: 0.58rem;
+  }
+
+  .power-status {
+    top: calc(max(13px, env(safe-area-inset-top)) + 66px);
+    padding: 4px 9px;
+    font-size: 0.6rem;
   }
 
   .hud-actions {

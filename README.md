@@ -1,6 +1,6 @@
 # Ping Pong Neon
 
-Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye registro local de partidos, récords y preferencia de sonido.
+Juego de tenis de mesa en 3D con cámara en primera persona, rival fantasma y tres estilos de bot. Incluye orbes de poder, registro local de partidos, récords y preferencia de sonido.
 
 ## Despliegue en Vercel
 
@@ -18,10 +18,20 @@ La entrada es `index.html`; three.js y los módulos se sirven localmente desde `
 | Acción | Ratón / teclado | Táctil |
 | --- | --- | --- |
 | Mover la pala | Mover el ratón o flechas / WASD | Arrastrar |
-| Golpear | Clic o `Espacio` | Botón **Golpear** o tocar |
+| Golpear | Clic o `Espacio` | Botón **Golpear**, tocar o deslizar la pala hacia la bola |
 | Sacar | Clic o `Espacio` | Botón **Sacar** |
 | Pausa | `Esc` o `P` | Botón de pausa |
 | Silenciar | `M` o botón de sonido | Botón de sonido |
+
+## Poderes
+
+Durante la partida aparecen orbes sobre la mesa. Recógelos con la pala o haz que la bola los atraviese: la bola queda cargada y el siguiente golpe activa su efecto:
+
+- **Fuego** — el golpe sale más rápido y con estela naranja.
+- **Hielo** — el rival queda ralentizado unos segundos y su pala se tiñe de azul.
+- **Eléctrico** — la bola describe una curva fuerte e imprevisible.
+
+El indicador bajo el marcador muestra el orbe disponible o la carga activa. Los efectos funcionan para ambos jugadores: si el rival golpea la bola cargada, el poder se vuelve en tu contra.
 
 ## Rivales
 

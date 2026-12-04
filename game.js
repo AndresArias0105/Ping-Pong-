@@ -54,6 +54,45 @@ const BOT_STYLES = Object.freeze({
   },
 });
 
+const POWER_TYPES = Object.freeze({
+  fire: {
+    key: "fire",
+    name: "Fuego",
+    color: 0xff8a3d,
+    cssColor: "#ff8a3d",
+    trail: 0xffa259,
+    orbLabel: "Orbe de fuego",
+    ballLabel: "Bola de fuego",
+    slow: 0,
+  },
+  ice: {
+    key: "ice",
+    name: "Hielo",
+    color: 0x8fd8ff,
+    cssColor: "#8fd8ff",
+    trail: 0xbdefff,
+    orbLabel: "Orbe de hielo",
+    ballLabel: "Bola de hielo",
+    slow: 3.2,
+  },
+  shock: {
+    key: "shock",
+    name: "Eléctrico",
+    color: 0xf2e46b,
+    cssColor: "#f2e46b",
+    trail: 0xfff3a3,
+    orbLabel: "Orbe eléctrico",
+    ballLabel: "Bola eléctrica",
+    slow: 0,
+  },
+});
+
+const POWER_KEYS = Object.keys(POWER_TYPES);
+const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
+const lowPower = coarsePointer
+  || (navigator.hardwareConcurrency || 8) <= 2
+  || (navigator.deviceMemory || 8) <= 2;
+
 const dateFormatter = new Intl.DateTimeFormat("es", {
   day: "2-digit",
   month: "short",
@@ -132,6 +171,8 @@ class NeonPingPong {
       endPointsWon: $("#endPointsWon"),
       endBotStyle: $("#endBotStyle"),
       newRecord: $("#newRecord"),
+      powerStatus: $("#powerStatus"),
+      powerStatusText: $("#powerStatusText"),
     };
 
     this.db = loadDatabase();
@@ -154,12 +195,31 @@ class NeonPingPong {
     this.elapsed = 0;
     this.cameraKick = 0;
     this.keys = new Set();
-    this.input = { targetX: 0, targetY: 0.72, pointerId: null, touchStarted: 0, touchX: 0, touchY: 0 };
+    this.input = {
+      targetX: 0,
+      targetY: 0.72,
+      pointerId: null,
+      touchStarted: 0,
+      touchX: 0,
+      touchY: 0,
+      lastTouchX: 0,
+      lastTouchY: 0,
+      lastTouchAt: 0,
+      nextSwipeAt: 0,
+    };
     this.audioContext = null;
     this.masterGain = null;
     this.pendingConfirm = null;
     this.confirmBackground = [];
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.lowPower = lowPower;
+    this.maxPixelRatio = this.lowPower ? 1.25 : 1.75;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    this.performance = { frames: 0, start: performance.now(), checks: 0 };
+    this.ballPower = null;
+    this.ballPowerVisual = null;
+    this.trailBoost = 1;
+    this.nextPowerAt = 0;
 
     this.velocity = new THREE.Vector3();
     this.pointer = new THREE.Vector2();
@@ -168,6 +228,7 @@ class NeonPingPong {
     this.pointerHit = new THREE.Vector3();
     this.cameraTarget = new THREE.Vector3();
     this.tempVector = new THREE.Vector3();
+    this.tempTarget = new THREE.Vector3();
 
     this.initRenderer();
     this.initScene();
@@ -191,15 +252,15 @@ class NeonPingPong {
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas,
-        antialias: true,
+        antialias: !this.lowPower,
         powerPreference: "high-performance",
       });
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+      this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.02;
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = !this.lowPower;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
     } catch (error) {
       $(".hero-copy").textContent =
@@ -226,6 +287,7 @@ class NeonPingPong {
     this.createArena();
     this.createPaddles();
     this.createBall();
+    this.createPowerOrb();
     this.createLights();
   }
 
@@ -343,13 +405,16 @@ class NeonPingPong {
       transparent: true,
       opacity: 0.2,
     });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.012, 6, 100), this.ringMaterial);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.35, 0.012, 6, this.lowPower ? 56 : 96),
+      this.ringMaterial,
+    );
     ring.position.set(0, 1.3, -5.8);
     arena.add(ring);
     this.arenaRing = ring;
 
     const outerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(3.12, 0.008, 6, 100),
+      new THREE.TorusGeometry(3.12, 0.008, 6, this.lowPower ? 56 : 96),
       new THREE.MeshBasicMaterial({ color: 0x79cfe8, transparent: true, opacity: 0.09 }),
     );
     outerRing.position.copy(ring.position);
@@ -365,7 +430,7 @@ class NeonPingPong {
       arena.add(lightBar);
     }
 
-    const particleCount = 260;
+    const particleCount = this.lowPower ? 110 : 240;
     const positions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i += 1) {
       positions[i * 3] = random(-10, 10);
@@ -465,21 +530,25 @@ class NeonPingPong {
       metalness: 0.55,
     });
 
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, 0.065, 40), rubberMaterial);
+    const segments = this.lowPower ? 26 : 40;
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, 0.065, segments), rubberMaterial);
     body.rotation.x = Math.PI / 2;
     body.castShadow = true;
     group.add(body);
 
-    const front = new THREE.Mesh(new THREE.CircleGeometry(0.286, 40), faceMaterial);
+    const front = new THREE.Mesh(new THREE.CircleGeometry(0.286, segments), faceMaterial);
     front.position.z = 0.036;
     group.add(front);
 
-    const back = new THREE.Mesh(new THREE.CircleGeometry(0.286, 40), faceMaterial.clone());
+    const back = new THREE.Mesh(new THREE.CircleGeometry(0.286, segments), faceMaterial.clone());
     back.position.z = -0.036;
     back.rotation.y = Math.PI;
     group.add(back);
 
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.014, 8, 48), rimMaterial);
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.31, 0.014, 8, this.lowPower ? 28 : 44),
+      rimMaterial,
+    );
     group.add(rim);
 
     const handle = new THREE.Mesh(
@@ -507,9 +576,20 @@ class NeonPingPong {
       paddle: this.createPaddle(0xd94b5d, 0xd7f171),
       x: 0,
       y: 0.72,
+      vx: 0,
+      vy: 0,
+      tiltX: 0,
+      tiltZ: 0,
+      yaw: 0,
+      wobble: 0,
+      recoil: 0,
       swingAge: 1,
       swingUntil: 0,
       nextSwingAt: 0,
+      swipeAssistUntil: 0,
+      chilledUntil: 0,
+      baseAccent: 0xd7f171,
+      accentColor: null,
     };
     this.player.paddle.rotation.y = Math.PI;
     this.player.paddle.scale.setScalar(0.62);
@@ -522,9 +602,18 @@ class NeonPingPong {
       y: 0.9,
       targetX: 0,
       targetY: 0.9,
+      vx: 0,
+      vy: 0,
+      tiltX: 0,
+      tiltZ: 0,
+      yaw: 0,
+      wobble: 0,
       errorOffset: 0,
       attempted: false,
       swingAge: 1,
+      frozenUntil: 0,
+      baseAccent: BOT_STYLES.guardian.color,
+      accentColor: null,
     };
     this.bot.paddle.scale.setScalar(1.12);
     this.bot.paddle.position.set(0, 0.9, TABLE.botZ);
@@ -542,6 +631,7 @@ class NeonPingPong {
     glowContext.fillRect(0, 0, 128, 128);
     const glowTexture = new THREE.CanvasTexture(glowCanvas);
     glowTexture.colorSpace = THREE.SRGBColorSpace;
+    this.glowTexture = glowTexture;
     this.botGlow = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: glowTexture,
@@ -558,7 +648,7 @@ class NeonPingPong {
 
   createBall() {
     this.ball = new THREE.Mesh(
-      new THREE.SphereGeometry(TABLE.ballRadius, 24, 18),
+      new THREE.SphereGeometry(TABLE.ballRadius, this.lowPower ? 16 : 24, this.lowPower ? 12 : 18),
       new THREE.MeshStandardMaterial({
         color: 0xfff8dc,
         emissive: 0x8b7e3d,
@@ -567,27 +657,108 @@ class NeonPingPong {
         metalness: 0.02,
       }),
     );
-    this.ball.castShadow = true;
+    this.ball.castShadow = !this.lowPower;
     this.scene.add(this.ball);
 
-    const glow = new THREE.PointLight(0xffedb0, 1.3, 1.7, 2);
-    this.ball.add(glow);
+    this.ballLight = new THREE.PointLight(0xffedb0, 1.3, 1.7, 2);
+    this.ball.add(this.ballLight);
+
+    this.ballAura = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.glowTexture,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.ballAura.scale.set(0.9, 0.9, 1);
+    this.ball.add(this.ballAura);
 
     this.trail = [];
     this.trailMeshes = [];
-    const trailGeometry = new THREE.SphereGeometry(TABLE.ballRadius * 0.72, 10, 8);
-    for (let i = 0; i < 12; i += 1) {
+    const trailCount = this.lowPower ? 8 : 12;
+    const trailGeometry = new THREE.SphereGeometry(
+      TABLE.ballRadius * 0.72,
+      this.lowPower ? 7 : 10,
+      this.lowPower ? 5 : 8,
+    );
+    for (let i = 0; i < trailCount; i += 1) {
+      const baseOpacity = (1 - i / trailCount) * 0.16;
       const material = new THREE.MeshBasicMaterial({
         color: 0xd7f171,
         transparent: true,
-        opacity: (1 - i / 12) * 0.16,
+        opacity: baseOpacity,
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(trailGeometry, material);
       mesh.visible = false;
+      mesh.userData.baseOpacity = baseOpacity;
       this.scene.add(mesh);
       this.trailMeshes.push(mesh);
       this.trail.push(new THREE.Vector3());
+    }
+  }
+
+  createPowerOrb() {
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.13, this.lowPower ? 0 : 1),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 }),
+    );
+    const shell = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.24, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+      }),
+    );
+    const glow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.glowTexture,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    glow.scale.set(1.25, 1.25, 1);
+    group.add(core, shell, glow);
+    group.visible = false;
+    this.scene.add(group);
+
+    this.powerOrb = {
+      group,
+      core,
+      shell,
+      glow,
+      active: false,
+      type: null,
+      age: 0,
+      life: 0,
+      baseY: 0,
+    };
+
+    this.powerBursts = [];
+    for (let i = 0; i < 2; i += 1) {
+      const sprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.glowTexture,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.powerBursts.push({ sprite, age: 1, life: 0.55 });
     }
   }
 
@@ -703,8 +874,22 @@ class NeonPingPong {
 
     this.canvas.addEventListener("pointermove", (event) => {
       this.updatePointerTarget(event);
-      if (event.pointerType === "touch" && this.input.pointerId === event.pointerId) {
-        event.preventDefault();
+      if (event.pointerType !== "touch" || this.input.pointerId !== event.pointerId) return;
+      event.preventDefault();
+
+      const now = performance.now();
+      const dt = Math.max(1, now - this.input.lastTouchAt);
+      const dx = event.clientX - this.input.lastTouchX;
+      const dy = event.clientY - this.input.lastTouchY;
+      const speed = Math.hypot(dx, dy) / dt;
+      this.input.lastTouchX = event.clientX;
+      this.input.lastTouchY = event.clientY;
+      this.input.lastTouchAt = now;
+
+      if (speed > 0.45 && now > this.input.nextSwipeAt) {
+        this.input.nextSwipeAt = now + 220;
+        this.player.swipeAssistUntil = now + 240;
+        if (this.state === "playing") this.swing();
       }
     });
 
@@ -713,10 +898,14 @@ class NeonPingPong {
       this.initAudio();
       this.updatePointerTarget(event);
       if (event.pointerType === "touch") {
+        const now = performance.now();
         this.input.pointerId = event.pointerId;
-        this.input.touchStarted = performance.now();
+        this.input.touchStarted = now;
         this.input.touchX = event.clientX;
         this.input.touchY = event.clientY;
+        this.input.lastTouchX = event.clientX;
+        this.input.lastTouchY = event.clientY;
+        this.input.lastTouchAt = now;
         this.canvas.setPointerCapture(event.pointerId);
       } else {
         this.primaryAction();
@@ -835,6 +1024,8 @@ class NeonPingPong {
       this.bot.paddle.userData.rimMaterial.color.setHex(bot.color);
       this.bot.paddle.userData.rimMaterial.emissive.setHex(bot.color);
       this.bot.paddle.userData.rimMaterial.emissiveIntensity = 0.9;
+      this.bot.baseAccent = bot.color;
+      this.bot.accentColor = null;
       this.ringMaterial.color.setHex(bot.color);
       if (this.botGlow) this.botGlow.material.color.setHex(bot.color);
     }
@@ -859,6 +1050,15 @@ class NeonPingPong {
     this.bot.targetY = 0.9;
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
+    this.ballPower = null;
+    this.clearBallPowerVisual();
+    this.deactivatePowerOrb();
+    this.updatePowerStatus();
+    this.schedulePower(6, 10);
+    this.player.chilledUntil = 0;
+    this.bot.frozenUntil = 0;
+    this.player.accentColor = null;
+    this.bot.accentColor = null;
 
     this.input.targetX = 0;
     this.input.targetY = 0.72;
@@ -889,6 +1089,14 @@ class NeonPingPong {
     this.lastHitter = null;
     this.velocity.set(0, 0, 0);
     this.ball.visible = false;
+    this.ballPower = null;
+    this.clearBallPowerVisual();
+    this.deactivatePowerOrb();
+    this.updatePowerStatus();
+    this.player.chilledUntil = 0;
+    this.bot.frozenUntil = 0;
+    this.player.accentColor = null;
+    this.bot.accentColor = null;
     this.ui.menu.hidden = false;
     this.ui.skipLink.hidden = false;
     this.ui.hud.hidden = true;
@@ -914,6 +1122,15 @@ class NeonPingPong {
     this.currentRally = 0;
     this.velocity.set(0, 0, 0);
     this.bot.attempted = false;
+    this.ballPower = null;
+    this.clearBallPowerVisual();
+    this.deactivatePowerOrb();
+    this.updatePowerStatus();
+    this.schedulePower(7, 11);
+    this.player.chilledUntil = 0;
+    this.bot.frozenUntil = 0;
+    this.player.accentColor = null;
+    this.bot.accentColor = null;
     this.ball.visible = true;
     this.ui.rally.textContent = "Rally 0";
     this.ui.pointToast.hidden = true;
@@ -948,7 +1165,7 @@ class NeonPingPong {
     this.bot.attempted = false;
     this.bot.errorOffset = randomNormal() * this.config.bot.error;
     this.launchBall(
-      new THREE.Vector3(random(-0.65, 0.65), TABLE.ballRadius, random(-1.7, -0.8)),
+      this.tempTarget.set(random(-0.65, 0.65), TABLE.ballRadius, random(-1.7, -0.8)),
       random(0.8, 0.9),
     );
     this.setTrailColor(this.config.bot.color);
@@ -994,25 +1211,58 @@ class NeonPingPong {
     this.input.targetX = clamp(this.input.targetX, -1.48, 1.48);
     this.input.targetY = clamp(this.input.targetY, 0.26, 1.5);
 
-    this.player.x = damp(this.player.x, this.input.targetX, 16, dt);
-    this.player.y = damp(this.player.y, this.input.targetY, 16, dt);
+    const now = performance.now();
+    const chilled = now < this.player.chilledUntil;
+    const response = chilled ? 5.5 : 16;
+    const previousX = this.player.x;
+    const previousY = this.player.y;
+    this.player.x = damp(this.player.x, this.input.targetX, response, dt);
+    this.player.y = damp(this.player.y, this.input.targetY, response, dt);
+    const invDt = dt > 0.0001 ? 1 / dt : 0;
+    this.player.vx = damp(this.player.vx, (this.player.x - previousX) * invDt, 11, dt);
+    this.player.vy = damp(this.player.vy, (this.player.y - previousY) * invDt, 11, dt);
     this.player.swingAge += dt;
+    this.player.wobble = damp(this.player.wobble, 0, 7, dt);
+    this.player.recoil = damp(this.player.recoil, 0, 9, dt);
 
     const swingProgress = clamp(this.player.swingAge / 0.28, 0, 1);
-    const swingOffset = this.player.swingAge < 0.28 ? Math.sin(swingProgress * Math.PI) * 0.17 : 0;
+    const swingArc = this.player.swingAge < 0.28 ? Math.sin(swingProgress * Math.PI) : 0;
+    const swingOffset = swingArc * 0.17;
+
+    const leanTarget = clamp(-this.player.vx * 0.1, -0.24, 0.24);
+    const pitchTarget = clamp(this.player.vy * 0.07, -0.16, 0.16);
+    this.player.tiltZ = damp(this.player.tiltZ, leanTarget, 9, dt);
+    this.player.tiltX = damp(this.player.tiltX, pitchTarget, 9, dt);
+    this.player.yaw = damp(this.player.yaw, clamp(this.player.vx * 0.05, -0.12, 0.12), 8, dt);
+
+    const idle = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.1) * 0.008;
+    const wobbleRoll = Math.sin(this.elapsed * 30) * this.player.wobble * 0.06;
+
     this.player.paddle.position.set(
       this.player.x,
-      this.player.y,
-      TABLE.playerZ - swingOffset,
+      this.player.y + idle,
+      TABLE.playerZ - swingOffset + this.player.recoil * 0.035,
     );
-    this.player.paddle.rotation.x = -swingOffset * 0.7;
-    this.player.paddle.rotation.z = clamp((this.input.targetX - this.player.x) * -0.12, -0.13, 0.13);
+    this.player.paddle.rotation.x = this.player.tiltX - swingOffset * 0.9 + wobbleRoll;
+    this.player.paddle.rotation.y = Math.PI + this.player.yaw;
+    this.player.paddle.rotation.z = this.player.tiltZ + Math.sin(this.elapsed * 1.6) * 0.006;
+
+    this.setPaddleAccent(this.player, chilled ? POWER_TYPES.ice.color : this.player.baseAccent);
+
+    if (this.state === "playing" && this.powerOrb?.active && this.powerOrb.age > 0.3) {
+      const orb = this.powerOrb.group.position;
+      const dx = this.player.x - orb.x;
+      const dy = this.player.y - orb.y;
+      if (dx * dx + dy * dy < 0.2) this.collectPower();
+    }
 
     if (this.state === "serve") this.attachBallToPaddle();
   }
 
   updateBot(dt, time) {
     const style = this.config.bot;
+    const now = performance.now();
+    const frozen = now < this.bot.frozenUntil;
     let targetX = Math.sin(time * 0.72) * style.idleRange * 0.45;
     let targetY = 0.9 + Math.sin(time * 1.25) * 0.07;
 
@@ -1028,22 +1278,44 @@ class NeonPingPong {
     }
 
     const chaosPulse = this.selectedBot === "nexus" ? 1 + Math.sin(time * 4.2) * 0.12 : 1;
+    const frozenFactor = frozen ? 0.42 : 1;
     this.bot.targetX = targetX;
     this.bot.targetY = targetY;
-    this.bot.x = moveTowards(this.bot.x, targetX, style.speed * chaosPulse * dt);
-    this.bot.y = moveTowards(this.bot.y, targetY, style.speed * 0.72 * dt);
+    const previousX = this.bot.x;
+    const previousY = this.bot.y;
+    this.bot.x = moveTowards(this.bot.x, targetX, style.speed * chaosPulse * frozenFactor * dt);
+    this.bot.y = moveTowards(this.bot.y, targetY, style.speed * 0.72 * frozenFactor * dt);
+    const invDt = dt > 0.0001 ? 1 / dt : 0;
+    this.bot.vx = damp(this.bot.vx, (this.bot.x - previousX) * invDt, 10, dt);
+    this.bot.vy = damp(this.bot.vy, (this.bot.y - previousY) * invDt, 10, dt);
     this.bot.swingAge += dt;
+    this.bot.wobble = damp(this.bot.wobble, 0, 7, dt);
 
-    const swingOffset = this.bot.swingAge < 0.3
-      ? Math.sin(clamp(this.bot.swingAge / 0.3, 0, 1) * Math.PI) * 0.2
+    const swingArc = this.bot.swingAge < 0.3
+      ? Math.sin(clamp(this.bot.swingAge / 0.3, 0, 1) * Math.PI)
       : 0;
+    const swingOffset = swingArc * 0.2;
+    const leanTarget = clamp(-this.bot.vx * 0.11, -0.3, 0.3);
+    const pitchTarget = clamp(this.bot.vy * 0.08, -0.18, 0.18);
+    this.bot.tiltZ = damp(this.bot.tiltZ, leanTarget, 8, dt);
+    this.bot.tiltX = damp(this.bot.tiltX, pitchTarget, 8, dt);
+    const yawTarget = this.state === "playing"
+      ? clamp((this.ball.position.x - this.bot.x) * 0.08, -0.22, 0.22)
+      : 0;
+    this.bot.yaw = damp(this.bot.yaw, yawTarget, 6, dt);
+    const idle = this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.025;
+    const wobbleRoll = Math.sin(time * 30) * this.bot.wobble * 0.08;
+
     this.bot.paddle.position.set(
       this.bot.x,
-      this.bot.y + (this.reducedMotion ? 0 : Math.sin(time * 2.2) * 0.025),
+      this.bot.y + idle,
       TABLE.botZ + swingOffset,
     );
-    this.bot.paddle.rotation.z = Math.sin(time * 1.4) * 0.035;
-    this.bot.paddle.rotation.x = -0.06 + swingOffset * 0.45;
+    this.bot.paddle.rotation.x = this.bot.tiltX - 0.06 + swingOffset * 0.45 + wobbleRoll;
+    this.bot.paddle.rotation.y = this.bot.yaw;
+    this.bot.paddle.rotation.z = this.bot.tiltZ + Math.sin(time * 1.4) * 0.03;
+
+    this.setPaddleAccent(this.bot, frozen ? POWER_TYPES.ice.color : this.bot.baseAccent);
 
     if (this.botGlow) {
       this.botGlow.position.set(
@@ -1073,6 +1345,7 @@ class NeonPingPong {
   }
 
   playerReturn(quality, offsetX) {
+    this.clearBallPowerVisual();
     const contactX = this.ball.position.x;
     const contactY = this.ball.position.y;
     this.ball.position.set(contactX, contactY, TABLE.playerZ - 0.075);
@@ -1097,24 +1370,49 @@ class NeonPingPong {
       duration = quality === "perfect" ? random(0.61, 0.68) : random(0.7, 0.8);
     }
 
+    const power = this.consumePower();
+    let curve = 0;
+    if (power) {
+      if (power.key === "fire") {
+        duration *= 0.74;
+        targetZ -= 0.12;
+      } else if (power.key === "ice") {
+        this.bot.frozenUntil = performance.now() + power.slow * 1000;
+        this.showHitFeedback("¡Congelado!");
+      } else if (power.key === "shock") {
+        duration *= 0.9;
+        curve = (Math.random() < 0.5 ? -1 : 1) * random(0.9, 1.2);
+      }
+    }
+
     this.lastHitter = "player";
     this.validBounce = false;
     this.bounceSide = null;
-    this.ballCurve = 0;
-    this.launchBall(new THREE.Vector3(targetX, TABLE.ballRadius, targetZ), duration);
+    this.ballCurve = curve;
+    this.launchBall(this.tempTarget.set(targetX, TABLE.ballRadius, targetZ), duration);
     this.bot.errorOffset = randomNormal() * this.config.bot.error;
     if (Math.random() < this.config.bot.missChance) {
       this.bot.errorOffset += (Math.random() < 0.5 ? -1 : 1) * random(0.35, 0.72);
     }
 
+    this.player.wobble = 1;
+    this.player.recoil = 1;
     this.registerHit("player");
-    this.setTrailColor(0xd7f171);
     this.cameraKick = quality === "perfect" ? 0.055 : 0.028;
-    this.showHitFeedback(quality === "perfect" ? "¡Perfecto!" : quality === "block" ? "Bloqueo" : "Buen golpe");
-    if (quality === "perfect") this.playSound("perfect");
+    if (power) {
+      this.applyBallPowerVisual(power);
+      this.showHitFeedback(`¡${power.name}!`);
+      this.playSound("powerHit");
+      this.cameraKick = Math.max(this.cameraKick, 0.055);
+    } else {
+      this.setTrailColor(0xd7f171);
+      this.showHitFeedback(quality === "perfect" ? "¡Perfecto!" : quality === "block" ? "Bloqueo" : "Buen golpe");
+      if (quality === "perfect") this.playSound("perfect");
+    }
   }
 
   botReturn() {
+    this.clearBallPowerVisual();
     const style = this.config.bot;
     const botKey = this.config.botKey;
     const contactX = this.ball.position.x;
@@ -1124,7 +1422,7 @@ class NeonPingPong {
     let targetX;
     let targetZ;
     let duration;
-    this.ballCurve = 0;
+    let curve = 0;
 
     if (botKey === "guardian") {
       targetX = clamp(this.player.x * 0.28 + random(-0.82, 0.82), -1.1, 1.1);
@@ -1139,16 +1437,36 @@ class NeonPingPong {
       targetX = random(-1.36, 1.36);
       targetZ = random(0.62, 1.96);
       duration = random(0.63, 0.96);
-      this.ballCurve = random(-0.72, 0.72);
+      curve = random(-0.72, 0.72);
+    }
+
+    const power = this.consumePower();
+    if (power) {
+      if (power.key === "fire") {
+        duration *= 0.8;
+      } else if (power.key === "ice") {
+        this.player.chilledUntil = performance.now() + power.slow * 1000;
+        this.showHitFeedback("¡Congelado!");
+      } else if (power.key === "shock") {
+        duration *= 0.9;
+        curve += (Math.random() < 0.5 ? -1 : 1) * random(0.8, 1.1);
+      }
     }
 
     this.lastHitter = "bot";
     this.validBounce = false;
     this.bounceSide = null;
     this.bot.swingAge = 0;
-    this.launchBall(new THREE.Vector3(targetX, TABLE.ballRadius, targetZ), duration);
+    this.bot.wobble = 1;
+    this.ballCurve = clamp(curve, -1.6, 1.6);
+    this.launchBall(this.tempTarget.set(targetX, TABLE.ballRadius, targetZ), duration);
     this.registerHit("bot");
-    this.setTrailColor(style.color);
+    if (power) {
+      this.applyBallPowerVisual(power);
+      this.playSound("powerHit");
+    } else {
+      this.setTrailColor(style.color);
+    }
   }
 
   physicsStep(dt, now) {
@@ -1164,6 +1482,14 @@ class NeonPingPong {
     }
     this.velocity.y -= TABLE.gravity * dt;
     this.ball.position.addScaledVector(this.velocity, dt);
+
+    if (this.powerOrb?.active) {
+      const orbPosition = this.powerOrb.group.position;
+      const dx = this.ball.position.x - orbPosition.x;
+      const dy = this.ball.position.y - orbPosition.y;
+      const dz = this.ball.position.z - orbPosition.z;
+      if (dx * dx + dy * dy + dz * dz < 0.15) this.collectPower();
+    }
 
     if (previous.z * this.ball.position.z <= 0 && Math.abs(previous.z - this.ball.position.z) > 0.0001) {
       const t = -previous.z / (this.ball.position.z - previous.z);
@@ -1235,7 +1561,8 @@ class NeonPingPong {
       const t = (previous.z - TABLE.botZ) / (previous.z - this.ball.position.z);
       const hitX = THREE.MathUtils.lerp(previous.x, this.ball.position.x, t);
       const hitY = THREE.MathUtils.lerp(previous.y, this.ball.position.y, t);
-      const withinReach = Math.abs(hitX - this.bot.x) <= this.config.bot.reach
+      const reach = this.config.bot.reach * (now < this.bot.frozenUntil ? 0.68 : 1);
+      const withinReach = Math.abs(hitX - this.bot.x) <= reach
         && Math.abs(hitY - this.bot.y) <= 0.5;
       if (withinReach && Math.random() > this.config.bot.missChance * 0.45) {
         this.ball.position.set(hitX, hitY, TABLE.botZ + 0.07);
@@ -1257,15 +1584,19 @@ class NeonPingPong {
       const hitY = THREE.MathUtils.lerp(previous.y, this.ball.position.y, t);
       const distance = Math.hypot(hitX - this.player.x, hitY - this.player.y);
       this.ball.position.set(hitX, hitY, TABLE.playerZ);
+      const touchActive = this.input.pointerId !== null;
+      const assist = now <= this.player.swipeAssistUntil;
+      const hitRadius = touchActive || assist ? 0.66 : 0.56;
 
-      if (distance < 0.56 && now <= this.player.swingUntil) {
+      if (distance < hitRadius && now <= this.player.swingUntil) {
         const timing = 1 - clamp(Math.abs(now - (this.player.swingUntil - 190)) / 190, 0, 1);
         const quality = distance < 0.24 && timing > 0.45 ? "perfect" : "good";
         this.playerReturn(quality, hitX - this.player.x);
         return;
       }
 
-      if (distance < 0.28) {
+      const blockRadius = touchActive ? 0.38 : 0.28;
+      if (distance < blockRadius || (assist && distance < 0.5)) {
         this.playerReturn("block", hitX - this.player.x);
         return;
       }
@@ -1300,6 +1631,10 @@ class NeonPingPong {
     if (winner === "player") this.matchStats.pointsWon += 1;
     this.velocity.set(0, 0, 0);
     this.ballCurve = 0;
+    this.ballPower = null;
+    this.clearBallPowerVisual();
+    this.deactivatePowerOrb();
+    this.updatePowerStatus();
     this.pointResetAt = performance.now() + 1550;
     this.ui.servePrompt.hidden = true;
     this.ui.mobileHit.textContent = "Golpear";
@@ -1354,6 +1689,14 @@ class NeonPingPong {
     this.ui.endPointsWon.textContent = this.scores.player;
     this.ui.endBotStyle.textContent = this.config.bot.styleName;
     this.ui.newRecord.hidden = !(this.matchStats.bestRally > previousBest && this.matchStats.bestRally > 1);
+    this.ballPower = null;
+    this.clearBallPowerVisual();
+    this.deactivatePowerOrb();
+    this.updatePowerStatus();
+    this.player.chilledUntil = 0;
+    this.bot.frozenUntil = 0;
+    this.player.accentColor = null;
+    this.bot.accentColor = null;
     this.ui.pointToast.hidden = true;
     this.ui.servePrompt.hidden = true;
     this.ui.mobileHit.hidden = true;
@@ -1479,6 +1822,181 @@ class NeonPingPong {
     this.trailMeshes.forEach((mesh) => mesh.material.color.setHex(color));
   }
 
+  schedulePower(min = 8, max = 13) {
+    this.nextPowerAt = this.elapsed + random(min, max);
+  }
+
+  spawnPowerOrb() {
+    const orb = this.powerOrb;
+    if (!orb || orb.active || this.state !== "playing" || this.ballPower) return;
+    const key = POWER_KEYS[Math.floor(Math.random() * POWER_KEYS.length)];
+    const type = POWER_TYPES[key];
+    orb.active = true;
+    orb.type = key;
+    orb.age = 0;
+    orb.life = 8.5;
+    orb.baseY = random(0.42, 1.22);
+    const aspect = window.innerWidth / window.innerHeight;
+    const limitX = aspect < 0.75 ? 0.52 : aspect < 1.05 ? 0.9 : 1.25;
+    orb.group.position.set(random(-limitX, limitX), orb.baseY, random(1.0, 1.5));
+    orb.group.scale.setScalar(0.001);
+    orb.core.material.color.setHex(type.color);
+    orb.shell.material.color.setHex(type.color);
+    orb.glow.material.color.setHex(type.color);
+    orb.core.material.opacity = 0.95;
+    orb.shell.material.opacity = 0.5;
+    orb.glow.material.opacity = 0.55;
+    orb.group.visible = true;
+    this.nextPowerAt = Infinity;
+    this.updatePowerStatus();
+    this.playSound("powerSpawn");
+  }
+
+  updatePowerOrb(dt, time) {
+    const orb = this.powerOrb;
+    if (!orb?.active) return;
+    orb.age += dt;
+    const bob = this.reducedMotion ? 0 : Math.sin(time * 2.6) * 0.06;
+    orb.group.position.y = orb.baseY + bob;
+    orb.core.rotation.x += dt * 1.5;
+    orb.core.rotation.y += dt * 1.1;
+    orb.shell.rotation.x -= dt * 0.8;
+    orb.shell.rotation.z += dt * 1.2;
+    const appear = clamp(orb.age / 0.35, 0, 1);
+    const fade = clamp((orb.life - orb.age) / 1.1, 0, 1);
+    const pulse = 1 + Math.sin(time * 5) * 0.08;
+    orb.group.scale.setScalar(appear * pulse);
+    orb.core.material.opacity = 0.95 * fade;
+    orb.shell.material.opacity = 0.5 * fade;
+    orb.glow.material.opacity = (0.38 + Math.sin(time * 5) * 0.12) * fade;
+    if (orb.age >= orb.life) {
+      this.deactivatePowerOrb();
+      if (this.state === "playing") this.schedulePower(6, 10);
+    }
+  }
+
+  deactivatePowerOrb() {
+    if (!this.powerOrb) return;
+    this.powerOrb.active = false;
+    this.powerOrb.group.visible = false;
+    this.updatePowerStatus();
+  }
+
+  collectPower() {
+    const orb = this.powerOrb;
+    if (!orb?.active) return;
+    const type = POWER_TYPES[orb.type];
+    this.ballPower = type;
+    this.spawnPowerBurst(orb.group.position, type.color);
+    this.deactivatePowerOrb();
+    this.applyBallPowerVisual(type);
+    this.updatePowerStatus();
+    this.showHitFeedback(`Bola de ${type.name.toLowerCase()}`);
+    this.playSound("power");
+    this.schedulePower(11, 17);
+  }
+
+  consumePower() {
+    const power = this.ballPower;
+    if (!power) return null;
+    this.ballPower = null;
+    this.updatePowerStatus();
+    return power;
+  }
+
+  applyBallPowerVisual(type) {
+    this.ballPowerVisual = type;
+    this.ball.material.emissive.setHex(type.color);
+    this.ball.material.emissiveIntensity = 0.9;
+    this.ballAura.material.color.setHex(type.color);
+    this.ballAura.material.opacity = 0.7;
+    this.ballLight.color.setHex(type.color);
+    this.ballLight.intensity = 2;
+    this.trailBoost = 1.6;
+    this.updateTrailOpacity();
+    this.setTrailColor(type.trail);
+  }
+
+  clearBallPowerVisual() {
+    if (!this.ball) return;
+    this.ballPowerVisual = null;
+    this.ball.material.emissive.setHex(0x8b7e3d);
+    this.ball.material.emissiveIntensity = 0.25;
+    this.ball.scale.setScalar(1);
+    this.ballAura.material.opacity = 0;
+    this.ballLight.color.setHex(0xffedb0);
+    this.ballLight.intensity = 1.3;
+    this.trailBoost = 1;
+    this.updateTrailOpacity();
+  }
+
+  updateTrailOpacity() {
+    const boost = this.trailBoost || 1;
+    for (const mesh of this.trailMeshes) {
+      mesh.material.opacity = mesh.userData.baseOpacity * boost;
+    }
+  }
+
+  updatePowerStatus() {
+    if (!this.ui.powerStatus) return;
+    let type = this.ballPower;
+    let label = type?.ballLabel;
+    if (!type && this.powerOrb?.active) {
+      type = POWER_TYPES[this.powerOrb.type];
+      label = type?.orbLabel;
+    }
+    if (!type || !label) {
+      this.ui.powerStatus.hidden = true;
+      return;
+    }
+    this.ui.powerStatus.hidden = false;
+    this.ui.powerStatus.style.setProperty("--power-color", type.cssColor);
+    this.ui.powerStatusText.textContent = label;
+  }
+
+  spawnPowerBurst(position, color) {
+    if (!this.powerBursts?.length) return;
+    const burst = this.powerBursts.find((item) => item.age >= item.life) || this.powerBursts[0];
+    burst.sprite.position.copy(position);
+    burst.sprite.material.color.setHex(color);
+    burst.sprite.material.opacity = 0.75;
+    burst.sprite.scale.setScalar(0.6);
+    burst.sprite.visible = true;
+    burst.age = 0;
+    burst.life = 0.55;
+  }
+
+  updatePowerBursts(dt) {
+    for (const burst of this.powerBursts || []) {
+      if (!burst.sprite.visible) continue;
+      burst.age += dt;
+      const progress = clamp(burst.age / burst.life, 0, 1);
+      burst.sprite.scale.setScalar(0.6 + progress * 2.2);
+      burst.sprite.material.opacity = (1 - progress) * 0.7;
+      if (progress >= 1) burst.sprite.visible = false;
+    }
+  }
+
+  updateBallPowerVisual(time) {
+    const type = this.ballPowerVisual;
+    if (!type) return;
+    this.ballAura.material.opacity = 0.62 + Math.sin(time * 11) * 0.14;
+    this.ballLight.intensity = 1.8 + Math.sin(time * 9) * 0.3;
+    if (type.key === "shock") {
+      this.ball.scale.setScalar(1 + Math.sin(time * 42) * 0.06);
+    } else {
+      this.ball.scale.setScalar(1 + Math.sin(time * 8) * 0.02);
+    }
+  }
+
+  setPaddleAccent(entity, color) {
+    if (entity.accentColor === color) return;
+    entity.accentColor = color;
+    const rim = entity.paddle.userData.rimMaterial;
+    rim.color.setHex(color);
+    rim.emissive.setHex(color);
+  }
+
   showHitFeedback(text) {
     this.ui.hitFeedback.textContent = text;
     this.ui.hitFeedback.classList.remove("is-visible");
@@ -1580,6 +2098,17 @@ class NeonPingPong {
       case "select":
         this.tone(430, 0.07, "sine", 0.035, 570);
         break;
+      case "powerSpawn":
+        this.tone(640, 0.09, "sine", 0.022, 820);
+        break;
+      case "power":
+        this.tone(520, 0.11, "sine", 0.05, 780);
+        this.tone(780, 0.15, "sine", 0.04, 1040, 0.06);
+        break;
+      case "powerHit":
+        this.tone(170, 0.08, "triangle", 0.035, 90);
+        this.tone(900, 0.12, "sine", 0.04, 1320, 0.02);
+        break;
       case "serve":
         this.tone(230, 0.11, "triangle", 0.11, 420);
         break;
@@ -1630,8 +2159,27 @@ class NeonPingPong {
   onResize() {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+    const cap = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    this.pixelRatio = Math.min(this.pixelRatio, cap);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  monitorPerformance() {
+    const stats = this.performance;
+    stats.frames += 1;
+    const now = performance.now();
+    const elapsed = now - stats.start;
+    if (elapsed < 4000) return;
+    const fps = (stats.frames * 1000) / elapsed;
+    stats.frames = 0;
+    stats.start = now;
+    if (fps < 45 && this.pixelRatio > 1.01 && stats.checks < 2) {
+      stats.checks += 1;
+      this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    }
   }
 
   updateCamera(dt, time) {
@@ -1648,6 +2196,7 @@ class NeonPingPong {
 
   animate() {
     this.timer.update();
+    if (document.hidden) return;
     const dt = Math.min(this.timer.getDelta(), 0.1);
     this.elapsed += dt;
     const time = this.elapsed;
@@ -1661,6 +2210,11 @@ class NeonPingPong {
 
     if (this.state === "playing") {
       this.updateBall(dt);
+      if (this.elapsed >= this.nextPowerAt && this.currentRally >= 2 && !this.powerOrb.active && !this.ballPower) {
+        this.spawnPowerOrb();
+      }
+      this.updatePowerOrb(dt, time);
+      this.updateBallPowerVisual(time);
     } else if (this.state === "point" && performance.now() >= this.pointResetAt) {
       if (this.isMatchOver()) this.finishMatch();
       else this.prepareServe();
@@ -1668,6 +2222,7 @@ class NeonPingPong {
       this.bot.paddle.visible = true;
     }
 
+    this.updatePowerBursts(dt);
     this.updateTrail();
     this.updateCamera(dt, time);
     if (!this.reducedMotion) {
@@ -1676,6 +2231,7 @@ class NeonPingPong {
       this.outerRing.rotation.z -= dt * 0.011;
     }
     this.renderer.render(this.scene, this.camera);
+    this.monitorPerformance();
   }
 }
 
