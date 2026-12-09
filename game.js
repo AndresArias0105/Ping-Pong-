@@ -160,6 +160,90 @@ function randomNormal() {
   return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
 }
 
+const TOON_RAMP = (() => {
+  const ramp = new THREE.DataTexture(new Uint8Array([96, 176, 255]), 3, 1, THREE.RedFormat);
+  ramp.minFilter = THREE.NearestFilter;
+  ramp.magFilter = THREE.NearestFilter;
+  ramp.generateMipmaps = false;
+  ramp.needsUpdate = true;
+  return ramp;
+})();
+
+function createToonMaterial({ roughness, metalness, ...params } = {}) {
+  return new THREE.MeshToonMaterial({ gradientMap: TOON_RAMP, ...params });
+}
+
+const OUTLINE_VERTEX_SHADER = `
+  uniform float uThickness;
+
+  void main() {
+    vec3 displaced = position + normal * uThickness;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+  }
+`;
+
+const OUTLINE_FRAGMENT_SHADER = `
+  uniform vec3 uColor;
+
+  void main() {
+    gl_FragColor = vec4(uColor, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function addOutline(mesh, thickness = 0.02, color = 0x1a1233) {
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uThickness: { value: thickness },
+    },
+    vertexShader: OUTLINE_VERTEX_SHADER,
+    fragmentShader: OUTLINE_FRAGMENT_SHADER,
+    side: THREE.BackSide,
+  });
+  const outline = new THREE.Mesh(mesh.geometry, material);
+  outline.raycast = () => {};
+  mesh.add(outline);
+  return outline;
+}
+
+const SKY_VERTEX_SHADER = `
+  varying vec3 vDir;
+
+  void main() {
+    vDir = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SKY_FRAGMENT_SHADER = `
+  uniform vec3 uTop;
+  uniform vec3 uMid;
+  uniform vec3 uHorizon;
+  uniform vec3 uGround;
+  varying vec3 vDir;
+
+  void main() {
+    vec3 d = normalize(vDir);
+    float h = d.y;
+    vec3 c = uHorizon;
+    c = mix(c, uMid, step(0.08, h));
+    c = mix(c, uTop, step(0.32, h));
+    c = mix(c, uGround, step(h, -0.02));
+
+    vec3 sunDir = normalize(vec3(0.42, 0.26, -1.0));
+    float s = dot(d, sunDir);
+    float disc = smoothstep(0.9935, 0.9945, s);
+    float halo = smoothstep(0.975, 0.9935, s) * 0.35;
+    c = mix(c, vec3(1.0, 0.9, 0.55), disc);
+    c += vec3(1.0, 0.7, 0.4) * halo * (1.0 - disc);
+
+    gl_FragColor = vec4(c, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
 const FIRE_VERTEX_SHADER = `
   varying vec2 vUv;
 
@@ -179,68 +263,59 @@ const FIRE_FRAGMENT_SHADER = `
   varying vec2 vUv;
 
   float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
   }
 
-  float noise(vec2 p) {
+  float vnoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash(i);
-    float b = hash(i + vec2(1.0, 0.0));
-    float c = hash(i + vec2(0.0, 1.0));
-    float d = hash(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
   }
 
-  float fbm(vec2 p) {
-    float value = 0.0;
-    float amplitude = 0.5;
-    for (int i = 0; i < 4; i++) {
-      value += amplitude * noise(p);
-      p = p * 2.03 + vec2(1.7, 9.2);
-      amplitude *= 0.5;
-    }
-    return value;
+  // Lengua de fuego: base ancha en y=0 que se estrecha hasta una punta.
+  float tongue(vec2 p, float halfWidth, float tipHeight) {
+    float t = p.y / max(tipHeight, 0.001);
+    float w = halfWidth * pow(max(1.0 - t, 0.0), 0.55);
+    float side = w - abs(p.x);
+    float top = tipHeight - p.y;
+    return smoothstep(-0.01, 0.01, min(side, top));
   }
 
   void main() {
-    vec2 uv = vUv;
-    float y = uv.y;
-    float t = uTime * 1.7 + uSeed;
+    vec2 p = vec2(vUv.x - 0.5, vUv.y);
+    float t = uTime * 1.6 + uSeed;
 
-    float n1 = fbm(vec2(uv.x * 3.0 + uSeed, y * 2.1 - t));
-    float n2 = fbm(vec2(uv.x * 6.5 - uSeed * 0.6, y * 4.6 - t * 1.6));
-    float n3 = fbm(vec2(uv.x * 10.0 + uSeed * 1.4, y * 7.0 - t * 2.2));
+    // Balanceo y ondulación, más intensos hacia la punta.
+    float sway = sin(p.y * 4.0 - t * 4.0) * 0.06 * p.y
+      + (vnoise(vec2(p.y * 3.0 - t * 2.0, uSeed)) - 0.5) * 0.14 * p.y;
+    vec2 q = vec2(p.x - sway, p.y);
 
-    float center = 0.5 + sin(y * 5.0 + t * 1.3) * 0.05 + (n1 - 0.5) * 0.16 * y;
-    float taper = mix(0.42, 0.015, pow(y, 0.7));
-    float width = taper * (0.35 + n2 * 0.7 + n3 * 0.35);
-    float edge = abs(uv.x - center) / max(width, 0.001);
-    float body = 1.0 - smoothstep(0.3, 1.0, edge);
-    float center2 = center + (n3 - 0.5) * 0.22;
-    float body2 = 1.0 - smoothstep(0.2, 1.0, abs(uv.x - center2) / max(width * 0.62, 0.001));
-    body = max(body, body2 * 0.8);
+    // Parpadeo de anchura y altura para que la llama "respire".
+    float breathe = 0.92 + 0.08 * sin(t * 12.0 + uSeed);
+    float tipNoise = vnoise(vec2(uSeed * 1.7 + p.x * 3.0, t * 2.2));
 
-    float base = smoothstep(0.0, 0.08, y);
-    float tipStart = 0.26 + n1 * 0.42 + n3 * 0.12;
-    float tip = 1.0 - smoothstep(tipStart, 1.0, y);
+    float outer = tongue(q, 0.5 * breathe, 0.92 + (tipNoise - 0.5) * 0.35);
+    float side = tongue(vec2(q.x - 0.2, q.y), 0.22 * breathe, 0.62 + (tipNoise - 0.5) * 0.3);
+    float sideR = tongue(vec2(q.x + 0.18, q.y), 0.2 * breathe, 0.58 - (tipNoise - 0.5) * 0.3);
+    float shape = max(outer, max(side, sideR));
 
-    float tongues = smoothstep(0.32, 0.62, n2 + n3 * 0.45);
-    float density = body * base * tip * (0.2 + tongues);
-    density = clamp(density, 0.0, 1.0);
+    float mid = tongue(q, 0.3 * breathe, 0.66 + (tipNoise - 0.5) * 0.25);
+    float inner = tongue(vec2(q.x, q.y + 0.02), 0.15 * breathe, 0.38 + (tipNoise - 0.5) * 0.2);
 
-    float detail = fbm(vec2(uv.x * 13.0 + uSeed * 2.0, y * 9.0 - t * 2.8));
-    float heat = clamp((1.0 - y) * 1.25 + (1.0 - edge) * 0.2, 0.0, 1.0);
-    vec3 color = mix(uCool, uMid, smoothstep(0.12, 0.62, heat));
-    color = mix(color, uHot, smoothstep(0.68, 0.96, heat));
+    // Bandas de color duras, estilo cel-shading.
+    vec3 core = mix(uHot, vec3(1.0, 0.97, 0.85), 0.55);
+    vec3 color = uCool;
+    color = mix(color, uMid, smoothstep(0.4, 0.6, max(mid, max(side, sideR))));
+    color = mix(color, uHot, smoothstep(0.4, 0.6, inner));
+    color = mix(color, core, smoothstep(0.4, 0.6, tongue(vec2(q.x, q.y + 0.005), 0.06 * breathe, 0.18)));
 
-    float alpha = smoothstep(0.16, 0.6, density * (0.72 + detail * 0.56));
-    alpha *= 1.0 - smoothstep(0.55, 1.0, y);
-    alpha *= uIntensity;
-    if (alpha < 0.02) discard;
+    float alpha = shape * uIntensity;
+    if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(color, alpha);
     #include <tonemapping_fragment>
@@ -274,13 +349,14 @@ const AURA_FRAGMENT_SHADER = `
 
   void main() {
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), viewDir)), 2.0);
-    float flicker = 0.78 + 0.22 * sin(uTime * 15.0 + vLocalPos.y * 24.0 + vLocalPos.x * 13.0);
-    float heightHeat = clamp(0.55 + vLocalPos.y * 1.2, 0.0, 1.0);
-    vec3 baseColor = mix(uColor, uHotColor, heightHeat * 0.55);
-    vec3 color = mix(baseColor, uHotColor, clamp(fresnel * 1.3, 0.0, 1.0));
-    float alpha = uOpacity * uGain * (0.16 + fresnel * 1.55) * flicker;
-    if (alpha < 0.005) discard;
+    float fresnel = 1.0 - abs(dot(normalize(vNormalW), viewDir));
+    float wave = 0.5 + 0.5 * sin(uTime * 9.0 + vLocalPos.y * 26.0 + vLocalPos.x * 14.0);
+    float edge = fresnel + wave * 0.12;
+    float band = step(0.45, edge);
+    float hot = step(0.75, edge);
+    vec3 color = mix(uColor, uHotColor, hot);
+    float alpha = uOpacity * uGain * (0.22 + 0.55 * band + 0.3 * hot) * (0.85 + 0.15 * wave);
+    if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(color, alpha);
     #include <tonemapping_fragment>
@@ -537,7 +613,7 @@ class NeonPingPong {
       this.renderer.setPixelRatio(this.pixelRatio);
       this.renderer.setSize(this.viewport.width, this.viewport.height);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMapping = THREE.NeutralToneMapping;
       this.renderer.toneMappingExposure = 1.02;
       this.renderer.shadowMap.enabled = !this.lowPower;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -551,12 +627,10 @@ class NeonPingPong {
 
   initScene() {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x070b12);
-    this.scene.fog = new THREE.FogExp2(0x070b12, 0.035);
-    this.baseBackground = this.scene.background.clone();
+    this.scene.background = null;
+    this.scene.fog = new THREE.FogExp2(0xc2508f, 0.035);
     this.baseFog = this.scene.fog.color.clone();
-    this.hotBackground = new THREE.Color(0x1b0905);
-    this.hotFog = new THREE.Color(0x1b0905);
+    this.hotFog = new THREE.Color(0x7a1a18);
 
     this.camera = new THREE.PerspectiveCamera(
       64,
@@ -567,6 +641,7 @@ class NeonPingPong {
     this.camera.position.set(0, 1.6, 3.8);
     this.camera.lookAt(0, 0.5, -1.4);
 
+    this.createSky();
     this.createArena();
     this.createPaddles();
     this.createBall();
@@ -575,13 +650,69 @@ class NeonPingPong {
     this.createHeatVisuals();
   }
 
+  createSky() {
+    this.skyBase = {
+      top: new THREE.Color(0x1d1455),
+      mid: new THREE.Color(0x4a2a8f),
+      horizon: new THREE.Color(0xc2508f),
+    };
+    this.skyHot = {
+      top: new THREE.Color(0x2a0a1a),
+      mid: new THREE.Color(0x7a1a18),
+      horizon: new THREE.Color(0xff5a1f),
+    };
+    this.skyMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uTop: { value: this.skyBase.top.clone() },
+        uMid: { value: this.skyBase.mid.clone() },
+        uHorizon: { value: this.skyBase.horizon.clone() },
+        uGround: { value: new THREE.Color(0x140c2e) },
+      },
+      vertexShader: SKY_VERTEX_SHADER,
+      fragmentShader: SKY_FRAGMENT_SHADER,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(45, 32, 16), this.skyMaterial);
+    sky.renderOrder = -1;
+    this.scene.add(sky);
+  }
+
+  setSkyHeat(amount) {
+    if (!this.skyMaterial) return;
+    const uniforms = this.skyMaterial.uniforms;
+    uniforms.uTop.value.copy(this.skyBase.top).lerp(this.skyHot.top, amount);
+    uniforms.uMid.value.copy(this.skyBase.mid).lerp(this.skyHot.mid, amount);
+    uniforms.uHorizon.value.copy(this.skyBase.horizon).lerp(this.skyHot.horizon, amount);
+    if (this.scene.fog) this.scene.fog.color.copy(this.baseFog).lerp(this.hotFog, amount);
+  }
+
+  createFloorTexture() {
+    const canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 128;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#2a2468";
+    context.fillRect(0, 0, 128, 128);
+    context.fillStyle = "#322b78";
+    context.fillRect(0, 0, 64, 64);
+    context.fillRect(64, 64, 64, 64);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(20, 20);
+    return texture;
+  }
+
   createArena() {
     const arena = new THREE.Group();
     this.scene.add(arena);
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(40, 40),
-      new THREE.MeshStandardMaterial({ color: 0x080d14, roughness: 0.92, metalness: 0.08 }),
+      createToonMaterial({ color: 0xffffff, map: this.createFloorTexture() }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -1.4;
@@ -590,27 +721,19 @@ class NeonPingPong {
     this.floorMaterial = floor.material;
     this.floorBaseColor = floor.material.color.clone();
 
-    const grid = new THREE.GridHelper(40, 44, 0x29434c, 0x142630);
-    grid.position.y = -1.385;
-    grid.material.transparent = true;
-    grid.material.opacity = 0.42;
-    arena.add(grid);
-    this.gridMaterial = grid.material;
-    this.gridBaseColor = grid.material.color.clone();
-    this.hotGridColor = new THREE.Color(0x7a3a20);
 
     const table = new THREE.Group();
     arena.add(table);
 
-    const tableMaterial = new THREE.MeshStandardMaterial({
-      color: 0x0b2b35,
+    const tableMaterial = createToonMaterial({
+      color: 0x1d8fe1,
       roughness: 0.72,
       metalness: 0.12,
     });
     this.tableMaterial = tableMaterial;
     this.tableBaseColor = tableMaterial.color.clone();
-    const edgeMaterial = new THREE.MeshStandardMaterial({
-      color: 0x15232b,
+    const edgeMaterial = createToonMaterial({
+      color: 0x2b2f72,
       roughness: 0.45,
       metalness: 0.65,
     });
@@ -623,9 +746,10 @@ class NeonPingPong {
     top.receiveShadow = true;
     top.castShadow = true;
     table.add(top);
+    addOutline(top, 0.022);
 
-    const apronMaterial = new THREE.MeshStandardMaterial({
-      color: 0x0b171e,
+    const apronMaterial = createToonMaterial({
+      color: 0x0f4f96,
       roughness: 0.55,
       metalness: 0.5,
     });
@@ -736,10 +860,10 @@ class NeonPingPong {
     this.dust = new THREE.Points(
       particleGeometry,
       new THREE.PointsMaterial({
-        color: 0x91c9d4,
-        size: 0.014,
+        color: 0xfff3b0,
+        size: 0.03,
         transparent: true,
-        opacity: 0.36,
+        opacity: 0.7,
         depthWrite: false,
       }),
     );
@@ -755,8 +879,8 @@ class NeonPingPong {
     canvas.height = 64;
     const context = canvas.getContext("2d");
     context.clearRect(0, 0, 256, 64);
-    context.strokeStyle = "rgba(220, 240, 241, 0.5)";
-    context.lineWidth = 1;
+    context.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    context.lineWidth = 3;
     for (let x = 0; x <= 256; x += 12) {
       context.beginPath();
       context.moveTo(x, 0);
@@ -787,13 +911,13 @@ class NeonPingPong {
 
     const tape = new THREE.Mesh(
       new THREE.BoxGeometry(TABLE.width + 0.29, 0.035, 0.035),
-      new THREE.MeshStandardMaterial({ color: 0xe6eeeb, roughness: 0.7 }),
+      createToonMaterial({ color: 0xe6eeeb, roughness: 0.7 }),
     );
     tape.position.y = TABLE.netHeight;
     parent.add(tape);
 
     const postGeometry = new THREE.CylinderGeometry(0.025, 0.025, TABLE.netHeight + 0.1, 12);
-    const postMaterial = new THREE.MeshStandardMaterial({
+    const postMaterial = createToonMaterial({
       color: 0x8a9ba2,
       metalness: 0.8,
       roughness: 0.25,
@@ -814,19 +938,19 @@ class NeonPingPong {
 
   createPaddle(faceColor, rimColor) {
     const group = new THREE.Group();
-    const rubberMaterial = new THREE.MeshStandardMaterial({
-      color: 0x11151b,
+    const rubberMaterial = createToonMaterial({
+      color: 0x1e1b3a,
       roughness: 0.83,
       metalness: 0.03,
     });
-    const faceMaterial = new THREE.MeshStandardMaterial({
+    const faceMaterial = createToonMaterial({
       color: faceColor,
       emissive: faceColor,
       emissiveIntensity: 0.08,
       roughness: 0.72,
       metalness: 0.04,
     });
-    const rimMaterial = new THREE.MeshStandardMaterial({
+    const rimMaterial = createToonMaterial({
       color: rimColor,
       emissive: rimColor,
       emissiveIntensity: 0.45,
@@ -839,6 +963,7 @@ class NeonPingPong {
     body.rotation.x = Math.PI / 2;
     body.castShadow = true;
     group.add(body);
+    addOutline(body, 0.02);
 
     const front = new THREE.Mesh(new THREE.CircleGeometry(0.286, segments), faceMaterial);
     front.position.z = 0.036;
@@ -857,15 +982,16 @@ class NeonPingPong {
 
     const handle = new THREE.Mesh(
       new THREE.BoxGeometry(0.13, 0.4, 0.095),
-      new THREE.MeshStandardMaterial({ color: 0x9b6845, roughness: 0.65, metalness: 0.05 }),
+      createToonMaterial({ color: 0xe39a5b }),
     );
     handle.position.y = -0.4;
     handle.castShadow = true;
     group.add(handle);
+    addOutline(handle, 0.016);
 
     const grip = new THREE.Mesh(
       new THREE.BoxGeometry(0.145, 0.22, 0.105),
-      new THREE.MeshStandardMaterial({ color: 0x171b22, roughness: 0.85 }),
+      createToonMaterial({ color: 0x2a2445 }),
     );
     grip.position.y = -0.49;
     group.add(grip);
@@ -1014,7 +1140,7 @@ class NeonPingPong {
   createBall() {
     this.ball = new THREE.Mesh(
       new THREE.SphereGeometry(TABLE.ballRadius, this.lowPower ? 16 : 24, this.lowPower ? 12 : 18),
-      new THREE.MeshStandardMaterial({
+      createToonMaterial({
         color: 0xfff8dc,
         emissive: 0x8b7e3d,
         emissiveIntensity: 0.25,
@@ -1023,6 +1149,7 @@ class NeonPingPong {
       }),
     );
     this.ball.castShadow = !this.lowPower;
+    addOutline(this.ball, 0.011);
     this.scene.add(this.ball);
 
     this.ballLight = new THREE.PointLight(0xffedb0, 1.3, 1.7, 2);
@@ -1129,7 +1256,7 @@ class NeonPingPong {
   }
 
   createLights() {
-    this.hemisphereLight = new THREE.HemisphereLight(0xc4e5ed, 0x071016, 0.9);
+    this.hemisphereLight = new THREE.HemisphereLight(0xfff1dc, 0x2a1850, 1.0);
     this.scene.add(this.hemisphereLight);
 
     this.keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
@@ -2895,6 +3022,7 @@ class NeonPingPong {
         this.scene.fog.color.copy(this.baseFog).lerp(this.hotFog, arenaGlow * 0.85);
       }
       if (this.renderer) this.renderer.toneMappingExposure = 1.02 + arenaGlow * 0.08;
+      this.setSkyHeat(arenaGlow);
       if (this.hemisphereLight) this.hemisphereLight.intensity = 0.9 + arenaGlow * 0.12;
       if (this.spotLight) this.spotLight.intensity = 78 + arenaGlow * 10;
       if (this.heatAmbientLight) {
@@ -2920,6 +3048,7 @@ class NeonPingPong {
       if (this.scene.background) this.scene.background.copy(this.baseBackground);
       if (this.scene.fog) this.scene.fog.color.copy(this.baseFog);
       if (this.renderer) this.renderer.toneMappingExposure = 1.02;
+      this.setSkyHeat(0);
       if (this.hemisphereLight) this.hemisphereLight.intensity = 0.9;
       if (this.spotLight) this.spotLight.intensity = 78;
       if (this.heatAmbientLight) this.heatAmbientLight.intensity = 0;
