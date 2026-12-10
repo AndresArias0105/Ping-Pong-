@@ -247,12 +247,14 @@ const SKY_FRAGMENT_SHADER = `
 // Ajustes visuales del fuego estilo cartoon. Solo afectan al aspecto:
 // coordenadas, hitboxes y estados no dependen de estos valores.
 const FIRE_STYLE = Object.freeze({
-  speed: 1.0,        // velocidad global de la animación (>1 más rápido)
-  frameRate: 10,     // "cuadros por segundo" de la ondulación (menos = más a pasos)
-  wave: 0.08,        // amplitud de la ondulación lateral
-  steps: 5,          // escalones de reducción de anchura hacia la punta
-  sparkSpeed: 1.0,   // velocidad de ascenso de las chispas
-  sparkSize: 1.0,    // tamaño de las chispas (multiplicador)
+  speed: 1.0,          // velocidad global de la animación (>1 más rápido)
+  wave: 0.08,          // amplitud de la ondulación lateral
+  steps: 5,            // escalones de reducción de anchura hacia la punta
+  flameScale: 1.0,     // tamaño general del fuego de la bola y de la red
+  netCellWidth: 0.26,  // ancho de cada lengua de la red (mundo)
+  netSpreadSpeed: 2.4, // velocidad (unidades/s) con la que el fuego se propaga por la red
+  sparkSpeed: 1.0,     // velocidad de ascenso de las chispas
+  sparkSize: 1.0,      // tamaño de las chispas (multiplicador)
 });
 
 const FIRE_VERTEX_SHADER = `
@@ -267,14 +269,20 @@ const FIRE_VERTEX_SHADER = `
 const FIRE_FRAGMENT_SHADER = `
   uniform float uTime;
   uniform float uSeed;
-  uniform float uIntensity;
+  uniform float uIntensity;  // encendido global (0..1)
   uniform float uSpeed;
-  uniform float uFrameRate;
   uniform float uWave;
   uniform float uSteps;
-  uniform vec3 uHot;   // núcleo amarillo
-  uniform vec3 uMid;   // cuerpo naranja
-  uniform vec3 uCool;  // puntas carmesí
+  uniform float uMode;       // 0 = bola, 1 = red
+  uniform float uIgnite;     // progreso de encendido de la bola (0..1)
+  uniform float uWidth;      // ancho del panel de la red (mundo)
+  uniform float uHeight;     // alto del panel de la red (mundo)
+  uniform float uCellWidth;  // ancho de cada lengua de la red (mundo)
+  uniform float uIgniteX;    // punto de la red donde empezó a prender
+  uniform float uSpreadDist; // distancia que ya ha recorrido el fuego por la red
+  uniform vec3 uHot;         // núcleo amarillo
+  uniform vec3 uMid;         // cuerpo naranja
+  uniform vec3 uCool;        // puntas carmesí
   varying vec2 vUv;
 
   float hash(vec2 p) {
@@ -292,7 +300,7 @@ const FIRE_FRAGMENT_SHADER = `
     );
   }
 
-  // Lengua cartoon: la anchura baja por escalones duros hasta la punta.
+  // Lengua con escalones: la anchura baja por cortes duros hasta la punta.
   float tongue(vec2 p, float halfWidth, float tipHeight, float steps) {
     float t = clamp(p.y / max(tipHeight, 0.001), 0.0, 1.0);
     float tq = floor(t * steps) / steps;
@@ -302,38 +310,64 @@ const FIRE_FRAGMENT_SHADER = `
     return smoothstep(-0.01, 0.01, min(side, top));
   }
 
+  // Un grupo de lenguas (cuerpo, lóbulos, núcleo y corazón) con ondulación fluida.
+  // Devuelve (contorno, cuerpo, núcleo, corazón) como máscaras 0..1.
+  vec4 flameCluster(vec2 q, float seed, float t, float height) {
+    float sway = sin(q.y * 4.0 - t * 4.0 + seed) * uWave * q.y
+      + (vnoise(vec2(q.y * 3.0 - t * 2.0, seed)) - 0.5) * uWave * 1.6 * q.y;
+    vec2 s = vec2(q.x - sway, q.y);
+
+    float breathe = 0.92 + 0.08 * sin(t * 12.0 + seed);
+    float tipN = vnoise(vec2(seed * 1.7 + s.x * 3.0, t * 2.2)) - 0.5;
+
+    float outer = tongue(s, 0.5 * breathe, height * (0.92 + tipN * 0.35), uSteps);
+    float side = tongue(vec2(s.x - 0.2, s.y), 0.22 * breathe, height * (0.62 + tipN * 0.3), uSteps);
+    float sideR = tongue(vec2(s.x + 0.18, s.y), 0.2 * breathe, height * (0.58 - tipN * 0.3), uSteps);
+    float body = max(tongue(s, 0.3 * breathe, height * (0.66 + tipN * 0.25), uSteps), max(side, sideR));
+    float core = tongue(vec2(s.x, s.y + 0.02), 0.15 * breathe, height * (0.38 + tipN * 0.2), uSteps);
+    float heart = tongue(vec2(s.x, s.y + 0.005), 0.06 * breathe, height * 0.18, uSteps);
+    return vec4(max(outer, max(side, sideR)), body, core, heart);
+  }
+
   void main() {
-    vec2 p = vec2(vUv.x - 0.5, vUv.y);
-    float t = uTime * 1.6 * uSpeed + uSeed;
+    float t = uTime * 1.6 * uSpeed;
+    vec4 acc = vec4(0.0);
+    float edge = 1.0;
 
-    // Animación a pasos (tipo dibujo animado): el movimiento cambia por cuadros.
-    float frame = floor(t * uFrameRate) / uFrameRate;
+    if (uMode < 0.5) {
+      // BOLA: llama central con dos lóbulos, creciendo desde la base según uIgnite.
+      vec2 p = vec2(vUv.x - 0.5, vUv.y);
+      acc = max(acc, flameCluster(p, uSeed, t, uIgnite));
+      acc = max(acc, flameCluster(vec2(p.x - 0.17, p.y), uSeed + 7.0, t, uIgnite * 0.7));
+      acc = max(acc, flameCluster(vec2(p.x + 0.17, p.y), uSeed + 13.0, t, uIgnite * 0.7));
+      edge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(0.0, 0.12, 1.0 - vUv.x);
+    } else {
+      // RED: una sola pieza. Cada lengua crece desde el punto de prendido hacia los lados.
+      float x = (vUv.x - 0.5) * uWidth;
+      float cell = floor((x + uWidth * 0.5) / uCellWidth);
+      for (int k = -1; k <= 1; k += 1) {
+        float id = cell + float(k);
+        float cx = (id + 0.5) * uCellWidth - uWidth * 0.5;
+        float dist = abs(cx - uIgniteX);
+        float grow = clamp((uSpreadDist - dist) / uCellWidth, 0.0, 1.0);
+        grow = grow * grow * (3.0 - 2.0 * grow);
+        float h = (0.8 + hash(vec2(id, 3.1)) * 0.8) * grow;
+        vec2 q = vec2((x - cx) / uCellWidth, vUv.y * uHeight / (uCellWidth * 2.0));
+        acc = max(acc, flameCluster(q, hash(vec2(id, 7.3)) * 40.0, t, h));
+      }
+      edge = smoothstep(0.0, 0.04, vUv.x) * smoothstep(0.0, 0.04, 1.0 - vUv.x);
+    }
 
-    // Ondas que suben desde la base hacia la punta.
-    float wave = sin(p.y * 6.0 - frame * 4.0) * uWave * (0.3 + p.y);
-    float drift = (vnoise(vec2(p.y * 3.0 - t * 2.0, uSeed)) - 0.5) * uWave * 1.6 * p.y;
-    vec2 q = vec2(p.x - wave - drift, p.y);
-
-    // Parpadeo de tamaño por cuadros y variación de puntas.
-    float breathe = 0.92 + 0.08 * sin(frame * 12.0 + uSeed);
-    float tipNoise = vnoise(vec2(uSeed * 1.7 + p.x * 3.0, frame * 2.2)) - 0.5;
-
-    float outer = tongue(q, 0.5 * breathe, 0.92 + tipNoise * 0.35, uSteps);
-    float side = tongue(vec2(q.x - 0.2, q.y), 0.22 * breathe, 0.62 + tipNoise * 0.3, uSteps);
-    float sideR = tongue(vec2(q.x + 0.18, q.y), 0.2 * breathe, 0.58 - tipNoise * 0.3, uSteps);
-    float shape = max(outer, max(side, sideR));
-
-    float bodyMask = max(tongue(q, 0.3 * breathe, 0.66 + tipNoise * 0.25, uSteps), max(side, sideR));
-    float coreMask = tongue(vec2(q.x, q.y + 0.02), 0.15 * breathe, 0.38 + tipNoise * 0.2, uSteps);
-    float heartMask = tongue(vec2(q.x, q.y + 0.005), 0.06 * breathe, 0.18, uSteps);
+    // Fundido en el borde superior del panel: el rectángulo nunca se ve.
+    edge *= 1.0 - smoothstep(0.88, 1.0, vUv.y);
 
     // Colores planos con cortes definidos: sin degradados.
     vec3 color = uCool;
-    color = mix(color, uMid, step(0.5, bodyMask));
-    color = mix(color, uHot, step(0.5, coreMask));
-    color = mix(color, mix(uHot, vec3(1.0), 0.6), step(0.5, heartMask));
+    color = mix(color, uMid, step(0.5, acc.y));
+    color = mix(color, uHot, step(0.5, acc.z));
+    color = mix(color, mix(uHot, vec3(1.0), 0.6), step(0.5, acc.w));
 
-    float alpha = shape * uIntensity;
+    float alpha = acc.x * edge * uIntensity;
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(color, alpha);
@@ -383,16 +417,31 @@ const AURA_FRAGMENT_SHADER = `
   }
 `;
 
-function createFireMaterial({ seed = 0, intensity = 1, hot = 0xffb020, mid = 0xff4a00, cool = 0x8a0800 } = {}) {
+function createFireMaterial({
+  mode = 0,
+  seed = 0,
+  intensity = 1,
+  width = 1,
+  height = 1,
+  hot = 0xffb020,
+  mid = 0xff4a00,
+  cool = 0x8a0800,
+} = {}) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uSeed: { value: seed },
       uIntensity: { value: intensity },
       uSpeed: { value: FIRE_STYLE.speed },
-      uFrameRate: { value: FIRE_STYLE.frameRate },
       uWave: { value: FIRE_STYLE.wave },
       uSteps: { value: FIRE_STYLE.steps },
+      uMode: { value: mode },
+      uIgnite: { value: 0 },
+      uWidth: { value: width },
+      uHeight: { value: height },
+      uCellWidth: { value: FIRE_STYLE.netCellWidth },
+      uIgniteX: { value: 0 },
+      uSpreadDist: { value: width },
       uHot: { value: new THREE.Color(hot) },
       uMid: { value: new THREE.Color(mid) },
       uCool: { value: new THREE.Color(cool) },
@@ -1313,42 +1362,28 @@ class NeonPingPong {
   }
 
   createHeatVisuals() {
-    this.firePlaneGeometry = new THREE.PlaneGeometry(1, 1);
-
+    // Una sola pieza de fuego para la bola: se orienta a la cámara y crece desde su base.
+    const fs = FIRE_STYLE.flameScale;
+    const ballFireWidth = 0.62 * fs;
+    const ballFireHeight = 0.72 * fs;
     this.ballFlameGroup = new THREE.Group();
     this.ballFlameGroup.visible = false;
     this.scene.add(this.ballFlameGroup);
-    this.ballFlames = [];
-    const ballFlameCount = this.lowPower ? 5 : 8;
-    for (let i = 0; i < ballFlameCount; i += 1) {
-      const material = createFireMaterial({
+    this.ballFire = new THREE.Mesh(
+      new THREE.PlaneGeometry(ballFireWidth, ballFireHeight),
+      createFireMaterial({
+        mode: 0,
         seed: random(0, 40),
         intensity: 0,
         hot: 0xffe64a,
         mid: 0xff6a10,
         cool: 0xd0102c,
-      });
-      const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
-      const angle = random(-0.4, 0.4);
-      const width = random(0.22, 0.38);
-      const height = random(0.36, 0.6);
-      mesh.position.set(
-        random(-0.09, 0.09),
-        random(-0.02, 0.07),
-        random(-0.05, 0.05),
-      );
-      mesh.scale.set(width, height, 1);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
-      this.ballFlameGroup.add(mesh);
-      this.ballFlames.push({
-        mesh,
-        angle,
-        phase: random(0, Math.PI * 2),
-        baseWidth: width,
-        baseHeight: height,
-      });
-    }
+      }),
+    );
+    this.ballFire.position.set(0, -0.04 + ballFireHeight / 2, 0);
+    this.ballFire.frustumCulled = false;
+    this.ballFire.renderOrder = 4;
+    this.ballFlameGroup.add(this.ballFire);
 
     // Disco plano (sin degradado radial) para chispas y núcleo cartoon.
     const sparkCanvas = document.createElement("canvas");
@@ -1362,70 +1397,40 @@ class NeonPingPong {
     this.sparkTexture = new THREE.CanvasTexture(sparkCanvas);
     this.sparkTexture.colorSpace = THREE.SRGBColorSpace;
 
-    this.ballFlameCore = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.sparkTexture,
-        color: 0xffe64a,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      }),
-    );
-    this.ballFlameCore.scale.set(0.62, 0.62, 1);
-    this.ballFlameGroup.add(this.ballFlameCore);
-
+    // Red: un único panel de fuego que cubre toda la red. Las lenguas se generan en el
+    // shader, así que no hay planos apilados ni rectángulos visibles.
+    const netFireWidth = TABLE.width + 0.4;
+    const netFireHeight = 1.2 * fs;
     this.netFlameGroup = new THREE.Group();
     this.netFlameGroup.visible = false;
     this.scene.add(this.netFlameGroup);
-    this.netFlames = [];
-    const netFlameCount = this.lowPower ? 12 : 22;
-    for (let i = 0; i < netFlameCount; i += 1) {
-      const material = createFireMaterial({
+    this.netFire = new THREE.Mesh(
+      new THREE.PlaneGeometry(netFireWidth, netFireHeight),
+      createFireMaterial({
+        mode: 1,
         seed: random(0, 40),
         intensity: 0,
+        width: netFireWidth,
+        height: netFireHeight,
         hot: 0xffe03a,
         mid: 0xff6a00,
         cool: 0xc8102e,
-      });
-      const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
-      const t = netFlameCount === 1 ? 0.5 : i / (netFlameCount - 1);
-      const x = THREE.MathUtils.lerp(-TABLE.width / 2 - 0.02, TABLE.width / 2 + 0.02, t)
-        + random(-0.035, 0.035);
-      const width = random(0.12, 0.3);
-      const height = random(0.26, 0.76);
-      mesh.position.set(x, TABLE.netHeight + height * 0.42, random(-0.05, 0.05));
-      mesh.scale.set(width, height, 1);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
-      this.netFlameGroup.add(mesh);
-      this.netFlames.push({
-        mesh,
-        phase: random(0, Math.PI * 2),
-        speed: random(0.4, 1.2),
-        baseWidth: width,
-        baseHeight: height,
-      });
-    }
+      }),
+    );
+    this.netFire.position.set(0, TABLE.netHeight + netFireHeight / 2, 0);
+    this.netFire.frustumCulled = false;
+    this.netFire.renderOrder = 4;
+    this.netFlameGroup.add(this.netFire);
+    // Estado del prendido de la red: punto de cruce de la bola y momento de encendido.
+    this.netIgniteX = 0;
+    this.netIgniteAt = -1000;
+    this.netCrossX = 0;
+    this.netWasLit = false;
+    this.prevBallZ = undefined;
 
     this.netHeatLight = new THREE.PointLight(0xff6a2a, 0, 5, 2);
     this.netHeatLight.position.set(0, TABLE.netHeight + 0.25, 0);
     this.scene.add(this.netHeatLight);
-
-    this.netGlowPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(TABLE.width + 0.4, 1.1),
-      new THREE.MeshBasicMaterial({
-        map: this.glowTexture,
-        color: 0xff6a20,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.netGlowPlane.position.set(0, TABLE.netHeight + 0.35, 0);
-    this.netGlowPlane.renderOrder = 3;
-    this.netGlowPlane.visible = false;
-    this.scene.add(this.netGlowPlane);
 
     this.netEmbers = this.createEmbers(this.lowPower ? 10 : 22, {
       width: TABLE.width + 0.1,
@@ -2907,26 +2912,14 @@ class NeonPingPong {
       if (this.ballFlameGroup.visible) {
         this.ballFlameGroup.position.copy(this.ball.position);
         const flameColor = power?.color ?? 0xff6a10;
-        for (const flame of this.ballFlames) {
-          const phase = time * 8.5 + flame.phase;
-          const sway = Math.sin(phase * 0.9) * 0.16;
-          flame.mesh.quaternion.copy(this.camera.quaternion);
-          flame.mesh.rotateZ(flame.angle + sway);
-          flame.mesh.scale.set(
-            flame.baseWidth * (0.82 + ballGlow * 0.35),
-            flame.baseHeight * (0.82 + ballGlow * 0.4) * (0.9 + Math.sin(phase * 1.35) * 0.12),
-            1,
-          );
-          const uniforms = flame.mesh.material.uniforms;
-          uniforms.uTime.value = time + flame.phase;
-          uniforms.uIntensity.value = ballGlow * (0.82 + Math.sin(phase * 1.7) * 0.14);
-          uniforms.uMid.value.setHex(flameColor);
-        }
-        if (this.ballFlameCore) {
-          this.ballFlameCore.material.color.setHex(flameColor);
-          this.ballFlameCore.material.opacity = ballGlow * (0.3 + flicker * 0.18);
-          this.ballFlameCore.scale.setScalar(0.58 + Math.sin(time * 8) * 0.05);
-        }
+        // El fuego crece desde la base según el encendido (ballGlow) y se apaga desde arriba.
+        const fire = this.ballFire;
+        fire.quaternion.copy(this.camera.quaternion);
+        const uniforms = fire.material.uniforms;
+        uniforms.uTime.value = time;
+        uniforms.uIgnite.value = ballGlow;
+        uniforms.uIntensity.value = clamp(ballGlow, 0, 1) * (0.9 + flicker * 0.1);
+        uniforms.uMid.value.setHex(flameColor);
         if (this.ballEmbers) {
           const embers = this.ballEmbers;
           embers.points.visible = true;
@@ -2966,29 +2959,29 @@ class NeonPingPong {
       if (this.trailColor !== targetTrail) this.setTrailColor(targetTrail);
     }
 
+    // Prendido de la red: la bola marca el punto de cruce; al encenderse, el fuego
+    // se propaga desde ese punto hacia los lados.
+    const ballZ = this.ball.position.z;
+    if (this.prevBallZ !== undefined && Math.sign(this.prevBallZ) !== Math.sign(ballZ)) {
+      this.netCrossX = clamp(this.ball.position.x, -TABLE.width / 2, TABLE.width / 2);
+    }
+    this.prevBallZ = ballZ;
+    const netLit = netGlow > 0.05;
+    if (netLit && !this.netWasLit) {
+      this.netIgniteX = this.netCrossX;
+      this.netIgniteAt = time;
+    }
+    this.netWasLit = netLit;
+
     if (this.netFlameGroup) {
       this.netFlameGroup.visible = netGlow > 0.01;
       if (this.netFlameGroup.visible) {
-        for (const flame of this.netFlames) {
-          const phase = time * (5.5 + flame.speed) + flame.phase;
-          const flameFlicker = 0.8 + Math.sin(phase) * 0.18 + Math.sin(phase * 2.3) * 0.06;
-          flame.mesh.quaternion.copy(this.camera.quaternion);
-          flame.mesh.rotateZ(Math.sin(phase * 0.7) * 0.1);
-          flame.mesh.scale.set(
-            flame.baseWidth * (0.8 + netGlow * 0.35),
-            flame.baseHeight * flameFlicker * (0.75 + netGlow * 0.45),
-            1,
-          );
-          const uniforms = flame.mesh.material.uniforms;
-          uniforms.uTime.value = time + flame.phase;
-          uniforms.uIntensity.value = netGlow * (0.82 + Math.sin(phase * 1.6) * 0.16);
-        }
+        const uniforms = this.netFire.material.uniforms;
+        uniforms.uTime.value = time;
+        uniforms.uIgniteX.value = this.netIgniteX;
+        uniforms.uSpreadDist.value = (time - this.netIgniteAt) * FIRE_STYLE.netSpreadSpeed;
+        uniforms.uIntensity.value = netGlow * (0.92 + Math.sin(time * 9) * 0.08);
       }
-    }
-
-    if (this.netGlowPlane) {
-      this.netGlowPlane.visible = netGlow > 0.01;
-      this.netGlowPlane.material.opacity = netGlow * 0.22;
     }
 
     if (this.netEmbers) {
