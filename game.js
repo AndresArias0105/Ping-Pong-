@@ -244,6 +244,17 @@ const SKY_FRAGMENT_SHADER = `
   }
 `;
 
+// Ajustes visuales del fuego estilo cartoon. Solo afectan al aspecto:
+// coordenadas, hitboxes y estados no dependen de estos valores.
+const FIRE_STYLE = Object.freeze({
+  speed: 1.0,        // velocidad global de la animación (>1 más rápido)
+  frameRate: 10,     // "cuadros por segundo" de la ondulación (menos = más a pasos)
+  wave: 0.08,        // amplitud de la ondulación lateral
+  steps: 5,          // escalones de reducción de anchura hacia la punta
+  sparkSpeed: 1.0,   // velocidad de ascenso de las chispas
+  sparkSize: 1.0,    // tamaño de las chispas (multiplicador)
+});
+
 const FIRE_VERTEX_SHADER = `
   varying vec2 vUv;
 
@@ -257,9 +268,13 @@ const FIRE_FRAGMENT_SHADER = `
   uniform float uTime;
   uniform float uSeed;
   uniform float uIntensity;
-  uniform vec3 uHot;
-  uniform vec3 uMid;
-  uniform vec3 uCool;
+  uniform float uSpeed;
+  uniform float uFrameRate;
+  uniform float uWave;
+  uniform float uSteps;
+  uniform vec3 uHot;   // núcleo amarillo
+  uniform vec3 uMid;   // cuerpo naranja
+  uniform vec3 uCool;  // puntas carmesí
   varying vec2 vUv;
 
   float hash(vec2 p) {
@@ -277,10 +292,11 @@ const FIRE_FRAGMENT_SHADER = `
     );
   }
 
-  // Lengua de fuego: base ancha en y=0 que se estrecha hasta una punta.
-  float tongue(vec2 p, float halfWidth, float tipHeight) {
-    float t = p.y / max(tipHeight, 0.001);
-    float w = halfWidth * pow(max(1.0 - t, 0.0), 0.55);
+  // Lengua cartoon: la anchura baja por escalones duros hasta la punta.
+  float tongue(vec2 p, float halfWidth, float tipHeight, float steps) {
+    float t = clamp(p.y / max(tipHeight, 0.001), 0.0, 1.0);
+    float tq = floor(t * steps) / steps;
+    float w = halfWidth * pow(max(1.0 - tq, 0.0), 0.7);
     float side = w - abs(p.x);
     float top = tipHeight - p.y;
     return smoothstep(-0.01, 0.01, min(side, top));
@@ -288,31 +304,34 @@ const FIRE_FRAGMENT_SHADER = `
 
   void main() {
     vec2 p = vec2(vUv.x - 0.5, vUv.y);
-    float t = uTime * 1.6 + uSeed;
+    float t = uTime * 1.6 * uSpeed + uSeed;
 
-    // Balanceo y ondulación, más intensos hacia la punta.
-    float sway = sin(p.y * 4.0 - t * 4.0) * 0.06 * p.y
-      + (vnoise(vec2(p.y * 3.0 - t * 2.0, uSeed)) - 0.5) * 0.14 * p.y;
-    vec2 q = vec2(p.x - sway, p.y);
+    // Animación a pasos (tipo dibujo animado): el movimiento cambia por cuadros.
+    float frame = floor(t * uFrameRate) / uFrameRate;
 
-    // Parpadeo de anchura y altura para que la llama "respire".
-    float breathe = 0.92 + 0.08 * sin(t * 12.0 + uSeed);
-    float tipNoise = vnoise(vec2(uSeed * 1.7 + p.x * 3.0, t * 2.2));
+    // Ondas que suben desde la base hacia la punta.
+    float wave = sin(p.y * 6.0 - frame * 4.0) * uWave * (0.3 + p.y);
+    float drift = (vnoise(vec2(p.y * 3.0 - t * 2.0, uSeed)) - 0.5) * uWave * 1.6 * p.y;
+    vec2 q = vec2(p.x - wave - drift, p.y);
 
-    float outer = tongue(q, 0.5 * breathe, 0.92 + (tipNoise - 0.5) * 0.35);
-    float side = tongue(vec2(q.x - 0.2, q.y), 0.22 * breathe, 0.62 + (tipNoise - 0.5) * 0.3);
-    float sideR = tongue(vec2(q.x + 0.18, q.y), 0.2 * breathe, 0.58 - (tipNoise - 0.5) * 0.3);
+    // Parpadeo de tamaño por cuadros y variación de puntas.
+    float breathe = 0.92 + 0.08 * sin(frame * 12.0 + uSeed);
+    float tipNoise = vnoise(vec2(uSeed * 1.7 + p.x * 3.0, frame * 2.2)) - 0.5;
+
+    float outer = tongue(q, 0.5 * breathe, 0.92 + tipNoise * 0.35, uSteps);
+    float side = tongue(vec2(q.x - 0.2, q.y), 0.22 * breathe, 0.62 + tipNoise * 0.3, uSteps);
+    float sideR = tongue(vec2(q.x + 0.18, q.y), 0.2 * breathe, 0.58 - tipNoise * 0.3, uSteps);
     float shape = max(outer, max(side, sideR));
 
-    float mid = tongue(q, 0.3 * breathe, 0.66 + (tipNoise - 0.5) * 0.25);
-    float inner = tongue(vec2(q.x, q.y + 0.02), 0.15 * breathe, 0.38 + (tipNoise - 0.5) * 0.2);
+    float bodyMask = max(tongue(q, 0.3 * breathe, 0.66 + tipNoise * 0.25, uSteps), max(side, sideR));
+    float coreMask = tongue(vec2(q.x, q.y + 0.02), 0.15 * breathe, 0.38 + tipNoise * 0.2, uSteps);
+    float heartMask = tongue(vec2(q.x, q.y + 0.005), 0.06 * breathe, 0.18, uSteps);
 
-    // Bandas de color duras, estilo cel-shading.
-    vec3 core = mix(uHot, vec3(1.0, 0.97, 0.85), 0.55);
+    // Colores planos con cortes definidos: sin degradados.
     vec3 color = uCool;
-    color = mix(color, uMid, smoothstep(0.4, 0.6, max(mid, max(side, sideR))));
-    color = mix(color, uHot, smoothstep(0.4, 0.6, inner));
-    color = mix(color, core, smoothstep(0.4, 0.6, tongue(vec2(q.x, q.y + 0.005), 0.06 * breathe, 0.18)));
+    color = mix(color, uMid, step(0.5, bodyMask));
+    color = mix(color, uHot, step(0.5, coreMask));
+    color = mix(color, mix(uHot, vec3(1.0), 0.6), step(0.5, heartMask));
 
     float alpha = shape * uIntensity;
     if (alpha < 0.01) discard;
@@ -370,6 +389,10 @@ function createFireMaterial({ seed = 0, intensity = 1, hot = 0xffb020, mid = 0xf
       uTime: { value: 0 },
       uSeed: { value: seed },
       uIntensity: { value: intensity },
+      uSpeed: { value: FIRE_STYLE.speed },
+      uFrameRate: { value: FIRE_STYLE.frameRate },
+      uWave: { value: FIRE_STYLE.wave },
+      uSteps: { value: FIRE_STYLE.steps },
       uHot: { value: new THREE.Color(hot) },
       uMid: { value: new THREE.Color(mid) },
       uCool: { value: new THREE.Color(cool) },
@@ -1301,9 +1324,9 @@ class NeonPingPong {
       const material = createFireMaterial({
         seed: random(0, 40),
         intensity: 0,
-        hot: 0xffc040,
-        mid: 0xff5408,
-        cool: 0x8a0800,
+        hot: 0xffe64a,
+        mid: 0xff6a10,
+        cool: 0xd0102c,
       });
       const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
       const angle = random(-0.4, 0.4);
@@ -1327,13 +1350,24 @@ class NeonPingPong {
       });
     }
 
+    // Disco plano (sin degradado radial) para chispas y núcleo cartoon.
+    const sparkCanvas = document.createElement("canvas");
+    sparkCanvas.width = 32;
+    sparkCanvas.height = 32;
+    const sparkContext = sparkCanvas.getContext("2d");
+    sparkContext.fillStyle = "#ffffff";
+    sparkContext.beginPath();
+    sparkContext.arc(16, 16, 15, 0, Math.PI * 2);
+    sparkContext.fill();
+    this.sparkTexture = new THREE.CanvasTexture(sparkCanvas);
+    this.sparkTexture.colorSpace = THREE.SRGBColorSpace;
+
     this.ballFlameCore = new THREE.Sprite(
       new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xff6a2a,
+        map: this.sparkTexture,
+        color: 0xffe64a,
         transparent: true,
         opacity: 0,
-        blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
@@ -1349,9 +1383,9 @@ class NeonPingPong {
       const material = createFireMaterial({
         seed: random(0, 40),
         intensity: 0,
-        hot: 0xffb020,
-        mid: 0xff4a00,
-        cool: 0x7a0600,
+        hot: 0xffe03a,
+        mid: 0xff6a00,
+        cool: 0xc8102e,
       });
       const mesh = new THREE.Mesh(this.firePlaneGeometry, material);
       const t = netFlameCount === 1 ? 0.5 : i / (netFlameCount - 1);
@@ -1399,7 +1433,7 @@ class NeonPingPong {
       yMax: TABLE.netHeight + 1.1,
       depth: 0.14,
       size: 0.05,
-      color: 0xff8a30,
+      color: 0xff7a10,
     });
     this.scene.add(this.netEmbers.points);
 
@@ -1409,7 +1443,7 @@ class NeonPingPong {
       yMax: 0.5,
       depth: 0.18,
       size: 0.032,
-      color: 0xffa040,
+      color: 0xffd21f,
     });
     this.ballFlameGroup.add(this.ballEmbers.points);
   }
@@ -1428,12 +1462,11 @@ class NeonPingPong {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     const material = new THREE.PointsMaterial({
-      map: this.glowTexture,
+      map: this.sparkTexture,
       color,
-      size,
+      size: size * FIRE_STYLE.sparkSize,
       transparent: true,
       opacity: 0,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
       sizeAttenuation: true,
     });
@@ -2873,8 +2906,7 @@ class NeonPingPong {
       this.ballFlameGroup.visible = ballGlow > 0.01;
       if (this.ballFlameGroup.visible) {
         this.ballFlameGroup.position.copy(this.ball.position);
-        const flameColor = power?.color ?? 0xff5408;
-        const coolColor = power?.color ?? 0x8a0800;
+        const flameColor = power?.color ?? 0xff6a10;
         for (const flame of this.ballFlames) {
           const phase = time * 8.5 + flame.phase;
           const sway = Math.sin(phase * 0.9) * 0.16;
@@ -2889,7 +2921,6 @@ class NeonPingPong {
           uniforms.uTime.value = time + flame.phase;
           uniforms.uIntensity.value = ballGlow * (0.82 + Math.sin(phase * 1.7) * 0.14);
           uniforms.uMid.value.setHex(flameColor);
-          uniforms.uCool.value.setHex(coolColor);
         }
         if (this.ballFlameCore) {
           this.ballFlameCore.material.color.setHex(flameColor);
@@ -2900,7 +2931,7 @@ class NeonPingPong {
           const embers = this.ballEmbers;
           embers.points.visible = true;
           for (let i = 0; i < embers.speeds.length; i += 1) {
-            embers.positions[i * 3 + 1] += embers.speeds[i] * dt * 0.9;
+            embers.positions[i * 3 + 1] += embers.speeds[i] * dt * 0.9 * FIRE_STYLE.sparkSpeed;
             embers.positions[i * 3] += Math.sin(time * 2.4 + embers.phases[i]) * dt * 0.16;
             if (embers.positions[i * 3 + 1] > 0.55) {
               embers.positions[i * 3 + 1] = -0.05;
@@ -2965,7 +2996,7 @@ class NeonPingPong {
       embers.points.visible = netGlow > 0.01;
       if (embers.points.visible) {
         for (let i = 0; i < embers.speeds.length; i += 1) {
-          embers.positions[i * 3 + 1] += embers.speeds[i] * dt * (0.8 + netGlow * 0.5);
+          embers.positions[i * 3 + 1] += embers.speeds[i] * dt * (0.8 + netGlow * 0.5) * FIRE_STYLE.sparkSpeed;
           embers.positions[i * 3] += Math.sin(time * 1.8 + embers.phases[i]) * dt * 0.12;
           if (embers.positions[i * 3 + 1] > TABLE.netHeight + 1.15) {
             embers.positions[i * 3 + 1] = TABLE.netHeight + random(0, 0.04);
