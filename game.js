@@ -417,6 +417,120 @@ const AURA_FRAGMENT_SHADER = `
   }
 `;
 
+// Ruido de valor 3D compartido por los shaders del fuego de la bola.
+const FIRE_NOISE_GLSL = `
+  float hash3(vec3 p) {
+    p = fract(p * 0.3183099 + vec3(0.1));
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
+
+  float vnoise3(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(
+      mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x),
+      mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x),
+      f.y
+    );
+    float b = mix(
+      mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x),
+      mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x),
+      f.y
+    );
+    return mix(a, b, f.z);
+  }
+`;
+
+// Envoltorio de fuego de la bola: una esfera que se eleva con el ruido y cuyas
+// llamas suben por la altura. Bandas planas: carmesí, naranja, amarillo.
+const BALL_FIRE_VERTEX_SHADER = `
+  uniform float uTime;
+  uniform float uSpeed;
+  uniform float uSeed;
+  uniform float uIgnite;
+  uniform float uRadius;
+  varying vec3 vObj;
+  varying float vHeight;
+
+  ${FIRE_NOISE_GLSL}
+
+  void main() {
+    float h = clamp(position.y / uRadius * 0.5 + 0.5, 0.0, 1.0);
+    float t = uTime * uSpeed;
+    float n = vnoise3(vec3(position.x * 7.0, position.y * 3.4 - t * 3.4, position.z * 7.0) + uSeed);
+    // Solo la mitad superior se estira en lenguas; la base se queda pegada a la bola.
+    float lift = smoothstep(0.30, 1.0, h) * uIgnite;
+    vec3 p = position + normal * (n - 0.30) * uRadius * 1.15 * lift;
+    vObj = p;
+    vHeight = h;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  }
+`;
+
+const BALL_FIRE_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uSpeed;
+  uniform float uSeed;
+  uniform float uIgnite;
+  uniform float uIntensity;
+  uniform vec3 uHot;
+  uniform vec3 uMid;
+  uniform vec3 uCool;
+  varying vec3 vObj;
+  varying float vHeight;
+
+  ${FIRE_NOISE_GLSL}
+
+  void main() {
+    float t = uTime * uSpeed;
+    // Dominio estirado en vertical y desplazado hacia arriba: las llamas suben.
+    vec3 q = vec3(vObj.x * 6.0, vObj.y * 2.2 - t * 2.6, vObj.z * 6.0) + uSeed;
+    float f = 0.65 * vnoise3(q) + 0.35 * vnoise3(q * 2.1 + vec3(3.7, -t * 1.3, 1.9));
+
+    // Umbrales que suben con la altura (las puntas son más ralas) y con el encendido.
+    float flick = sin(t * 11.0 + uSeed) * 0.025;
+    float thr = mix(0.5, 0.66, vHeight) + (1.0 - uIgnite) * 0.8 + flick;
+    float midT = thr + 0.07;
+    float coreT = thr + 0.16 - vHeight * 0.08;
+
+    float alpha = step(thr, f) * uIntensity;
+    if (alpha < 0.01) discard;
+
+    vec3 color = uCool;
+    color = mix(color, uMid, step(midT, f));
+    color = mix(color, uHot, step(coreT, f));
+    color = mix(color, mix(uHot, vec3(1.0), 0.6), step(coreT + 0.08, f) * step(vHeight, 0.5));
+
+    gl_FragColor = vec4(color, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function createBallFireMaterial({ seed = 0, radius = 0.13, hot = 0xffe64a, mid = 0xff6a10, cool = 0xd0102c } = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSeed: { value: seed },
+      uSpeed: { value: FIRE_STYLE.speed },
+      uIgnite: { value: 0 },
+      uIntensity: { value: 0 },
+      uRadius: { value: radius },
+      uHot: { value: new THREE.Color(hot) },
+      uMid: { value: new THREE.Color(mid) },
+      uCool: { value: new THREE.Color(cool) },
+    },
+    vertexShader: BALL_FIRE_VERTEX_SHADER,
+    fragmentShader: BALL_FIRE_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.FrontSide,
+  });
+}
+
 function createFireMaterial({
   mode = 0,
   seed = 0,
@@ -1362,25 +1476,22 @@ class NeonPingPong {
   }
 
   createHeatVisuals() {
-    // Una sola pieza de fuego para la bola: se orienta a la cámara y crece desde su base.
+    // Fuego de la bola: envoltorio 3D que abraza la bola y sube por su superficie.
     const fs = FIRE_STYLE.flameScale;
-    const ballFireWidth = 0.62 * fs;
-    const ballFireHeight = 0.72 * fs;
     this.ballFlameGroup = new THREE.Group();
     this.ballFlameGroup.visible = false;
     this.scene.add(this.ballFlameGroup);
+    const ballFireRadius = 0.19 * fs;
     this.ballFire = new THREE.Mesh(
-      new THREE.PlaneGeometry(ballFireWidth, ballFireHeight),
-      createFireMaterial({
-        mode: 0,
+      new THREE.SphereGeometry(ballFireRadius, 32, 20),
+      createBallFireMaterial({
         seed: random(0, 40),
-        intensity: 0,
+        radius: ballFireRadius,
         hot: 0xffe64a,
         mid: 0xff6a10,
         cool: 0xd0102c,
       }),
     );
-    this.ballFire.position.set(0, -0.04 + ballFireHeight / 2, 0);
     this.ballFire.frustumCulled = false;
     this.ballFire.renderOrder = 4;
     this.ballFlameGroup.add(this.ballFire);
@@ -2913,12 +3024,10 @@ class NeonPingPong {
         this.ballFlameGroup.position.copy(this.ball.position);
         const flameColor = power?.color ?? 0xff6a10;
         // El fuego crece desde la base según el encendido (ballGlow) y se apaga desde arriba.
-        const fire = this.ballFire;
-        fire.quaternion.copy(this.camera.quaternion);
-        const uniforms = fire.material.uniforms;
+        const uniforms = this.ballFire.material.uniforms;
         uniforms.uTime.value = time;
         uniforms.uIgnite.value = ballGlow;
-        uniforms.uIntensity.value = clamp(ballGlow, 0, 1) * (0.9 + flicker * 0.1);
+        uniforms.uIntensity.value = clamp(ballGlow, 0, 1) * (0.95 + flicker * 0.12);
         uniforms.uMid.value.setHex(flameColor);
         if (this.ballEmbers) {
           const embers = this.ballEmbers;
