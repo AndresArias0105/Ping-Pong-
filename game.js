@@ -691,6 +691,28 @@ class NeonPingPong {
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.lowPower = lowPower;
     this.maxPixelRatio = this.lowPower ? 1.25 : 1.75;
+
+    // ---- Multijugador ----
+    this.mode = "bot"; // "bot" | "multiplayer"
+    this.ws = null;
+    this.wsUrl = "ws://localhost:3001";
+    this.side = null; // "left" | "right"
+    this.opponentName = "Oponente";
+    this.remote = {
+      connected: false,
+      ready: false,
+      leftPaddle: { x: 0, y: 0.72 },
+      rightPaddle: { x: 0, y: 0.72 },
+      ball: { x: 0, y: 0.5, z: 0 },
+      scores: { left: 0, right: 0 },
+      state: "waiting",
+      rally: 0,
+      seq: 0,
+    };
+    this.localInputSeq = 0;
+    this.pendingLocalReady = false;
+    this.mpError = null;
+    this.mpLobby = null; // nodo del panel de lobby (se crea bajo demanda)
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
     this.performance = { frames: 0, start: performance.now(), checks: 0 };
     this.ballPowerVisual = null;
@@ -736,6 +758,25 @@ class NeonPingPong {
     this.ui.mobileTilt.hidden = true;
     this.ui.mobileHint.hidden = true;
     this.ball.visible = false;
+
+    // Botón de multijugador en el menú principal.
+    const playPanel = document.querySelector(".play-panel");
+    if (playPanel && !document.getElementById("mpMenuButtons")) {
+      const mpStrip = document.createElement("div");
+      mpStrip.id = "mpMenuButtons";
+      mpStrip.style.cssText = "display:flex;flex-direction:column;gap:10px;margin-top:14px";
+      mpStrip.innerHTML = `
+        <button id="mpCreateButton" class="primary-button start-button" type="button">
+          <span>Crear partida (código)</span>
+        </button>
+        <button id="mpJoinButton" class="secondary-button start-button" type="button">
+          <span>Unirse con código</span>
+        </button>
+      `;
+      playPanel.appendChild(mpStrip);
+      document.getElementById("mpCreateButton").addEventListener("click", () => this.createMultiplayer());
+      document.getElementById("mpJoinButton").addEventListener("click", () => this.joinLobbyUI());
+    }
 
     this.timer = new THREE.Timer();
     this.timer.connect(document);
@@ -2047,6 +2088,13 @@ class NeonPingPong {
   }
 
   primaryAction() {
+    if (this.mode === "multiplayer") {
+      // En multijugador el servidor es autoridad: solo notificamos la intención.
+      // El input continuo (posición) va por updateMultiplayer; esta acción se envía una vez.
+      const action = this.state === "serve" ? "serve" : "swing";
+      this.sendInput(this.input.targetX, this.input.targetY, action);
+      return;
+    }
     if (this.state === "serve") {
       this.serve();
     } else if (this.state === "playing") {
@@ -2144,7 +2192,7 @@ class NeonPingPong {
 
     this.setPaddleAccent(this.player, chilled ? POWER_TYPES.ice.color : (orbColor ?? this.player.baseAccent));
 
-    if (this.state === "serve") this.attachBallToPaddle();
+    if (this.mode !== "multiplayer" && this.state === "serve") this.attachBallToPaddle();
   }
 
   updateBot(dt, time) {
@@ -2972,6 +3020,373 @@ class NeonPingPong {
     this.updateHeatMeter();
   }
 
+  // =====================================================================
+  // MULTIJUGADOR (código de invitación)
+  // =====================================================================
+
+  createMultiplayer() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.close();
+    this.mpError = null;
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+    this.mode = "multiplayer";
+    this.side = "left";
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "create" }));
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "created") {
+        this.showLobby(msg.code);
+      } else if (msg.type === "state") {
+        this.applyRemoteState(msg);
+      } else if (msg.type === "opponent_joined") {
+        this.remote.connected = true;
+        // El servidor ya arrancó la partida al unirse el segundo jugador.
+        // Entramos al juego inmediatamente; el primer estado del servidor nos sincronizará.
+        this.enterMultiplayerGame();
+      } else if (msg.type === "opponent_left") {
+        this.remote.connected = false;
+        this.mpError = "El oponente abandonó la sala.";
+        this.updateLobbyStatus(this.mpError);
+      } else if (msg.type === "error") {
+        this.mpError = msg.message;
+        this.updateLobbyStatus(this.mpError);
+      }
+    };
+
+    ws.onerror = () => {
+      this.mpError = "No se pudo conectar al servidor de partidas.";
+      this.updateLobbyStatus(this.mpError);
+    };
+
+    ws.onclose = () => {
+      if (this.mode === "multiplayer") {
+        this.remote.connected = false;
+        this.updateLobbyStatus("Desconectado del servidor.");
+      }
+    };
+  }
+
+  joinMultiplayer(code) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.close();
+    this.mpError = null;
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+    this.mode = "multiplayer";
+    this.side = "right";
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "join", code }));
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "joined") {
+        this.remote.connected = true;
+        // El servidor ya arrancó la partida al unirse el segundo jugador.
+        this.enterMultiplayerGame();
+      } else if (msg.type === "state") {
+        this.applyRemoteState(msg);
+      } else if (msg.type === "opponent_joined") {
+        this.remote.connected = true;
+        this.updateLobbyStatus("Oponente conectado.");
+      } else if (msg.type === "opponent_left") {
+        this.remote.connected = false;
+        this.mpError = "El oponente abandonó la sala.";
+        this.updateLobbyStatus(this.mpError);
+      } else if (msg.type === "error") {
+        this.mpError = msg.message;
+        this.updateLobbyStatus(this.mpError);
+      }
+    };
+
+    ws.onerror = () => {
+      this.mpError = "No se pudo conectar al servidor de partidas.";
+      this.updateLobbyStatus(this.mpError);
+    };
+
+    ws.onclose = () => {
+      if (this.mode === "multiplayer") {
+        this.remote.connected = false;
+        this.updateLobbyStatus("Desconectado del servidor.");
+      }
+    };
+  }
+
+  multiplayerReady() {
+    this.pendingLocalReady = true;
+    this.updateLobbyStatus("Listo. Esperando al oponente…");
+  }
+
+  sendInput(targetX, targetY, action) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.localInputSeq += 1;
+    // El jugador de la derecha ve la mesa girada 180°: su x local es la opuesta en el mundo.
+    const worldX = this.side === "right" ? -targetX : targetX;
+    this.ws.send(
+      JSON.stringify({
+        type: "input",
+        targetX: clamp(worldX, -1.48, 1.48),
+        targetY: clamp(targetY, 0.26, 1.5),
+        action,
+        seq: this.localInputSeq,
+      }),
+    );
+  }
+
+  applyRemoteState(msg) {
+    const r = this.remote;
+    r.state = msg.state;
+    r.scores = msg.scores || r.scores;
+    r.rally = msg.rally ?? 0;
+    r.seq = msg.seq ?? 0;
+
+    // El jugador de la derecha mira la mesa desde el otro lado: reflejamos x y z.
+    const m = this.side === "right" ? -1 : 1;
+
+    if (msg.leftPaddle) {
+      r.leftPaddle.x = m * msg.leftPaddle.x;
+      r.leftPaddle.y = msg.leftPaddle.y;
+    }
+    if (msg.rightPaddle) {
+      r.rightPaddle.x = m * msg.rightPaddle.x;
+      r.rightPaddle.y = msg.rightPaddle.y;
+    }
+    if (msg.ball) {
+      r.ball.x = m * msg.ball.x;
+      r.ball.y = msg.ball.y;
+      r.ball.z = m * msg.ball.z;
+    }
+
+    // Sincronizar puntuación y estado visibles
+    const left = this.side === "left" ? r.scores.left : r.scores.right;
+    const right = this.side === "left" ? r.scores.right : r.scores.left;
+    this.scores = { player: left, bot: right };
+    this.updateScoreboard();
+    this.ui.rally.textContent = `Rally ${r.rally}`;
+
+    if (r.state === "playing" || r.state === "serve") {
+      this.hideLobby();
+      this.ui.menu.hidden = true;
+      this.ui.hud.hidden = false;
+      this.canvas.inert = false;
+      this.ui.hud.inert = false;
+      this.ball.visible = true;
+      this.state = r.state;
+      this.ui.servePrompt.hidden = true;
+      this.ui.pointToast.hidden = true;
+    }
+    if (r.state === "playing") {
+      this.ball.visible = true;
+    } else if (r.state === "serve") {
+      this.state = "serve";
+      this.ui.servePrompt.hidden = false;
+      this.ui.servePromptText.textContent =
+        this.side === (msg.serveSide || "left") ? "Haz clic o pulsa espacio para sacar" : "Esperando saque del rival…";
+      this.ui.pointToast.hidden = true;
+      this.ball.visible = true;
+    } else if (r.state === "point") {
+      this.state = "point";
+      this.ui.servePrompt.hidden = true;
+    }
+
+    // Marcar listo del oponente cuando ambos estén listos (el servidor ya lo manejó)
+    if (r.state !== "waiting") this.remote.ready = true;
+  }
+
+  updateMultiplayer(dt, time) {
+    // Si no hay conexión todavía, no hacer nada.
+    if (!this.remote.connected && this.remote.state !== "playing") return;
+
+    // Enviar input local continuo (posición de pala). La acción puntual (serve/swing)
+    // va por primaryAction, así que aquí va null para no duplicarla.
+    this.sendInput(this.input.targetX, this.input.targetY, null);
+
+    // Aplicar estado del servidor a los objetos de escena.
+    const r = this.remote;
+    const myPad = this.side === "left" ? r.leftPaddle : r.rightPaddle;
+    const oppPad = this.side === "left" ? r.rightPaddle : r.leftPaddle;
+
+    // Mi pala: interpolar suavemente hacia el target del servidor (evita tirones).
+    this.player.x = damp(this.player.x, myPad.x, 20, dt);
+    this.player.y = damp(this.player.y, myPad.y, 20, dt);
+    this.input.targetX = myPad.x;
+    this.input.targetY = myPad.y;
+
+    // Pala remota (oponente): renderizar en la pala del bot, siempre al fondo.
+    this.bot.x = damp(this.bot.x, oppPad.x, 20, dt);
+    this.bot.y = damp(this.bot.y, oppPad.y, 20, dt);
+    this.bot.paddle.position.set(this.bot.x, this.bot.y, TABLE.botZ);
+
+    // Bola: autoridad del servidor.
+    this.ball.position.set(r.ball.x, r.ball.y, r.ball.z);
+    this.ball.visible = r.state === "serve" || r.state === "playing" || r.state === "point";
+
+    // Actualizar nombre del oponente en el HUD
+    if (this.ui.botName) this.ui.botName.textContent = this.opponentName;
+
+    // Calor: usar el nivel del servidor si viene.
+    if (r.state && r.scores) {
+      this.ui.rally.textContent = `Rally ${r.rally}`;
+    }
+
+    // Si el partido terminó en el servidor, volver al menú.
+    if (r.state === "gameover" || this.isMatchOverMp()) {
+      this.finishMultiplayerMatch();
+    }
+  }
+
+  isMatchOverMp() {
+    const { player, bot } = this.scores;
+    return (player >= WINNING_SCORE || bot >= WINNING_SCORE) && Math.abs(player - bot) >= 2;
+  }
+
+  finishMultiplayerMatch() {
+    this.state = "gameover";
+    this.ui.endScreen.hidden = false;
+    this.ui.endTitle.textContent = this.scores.player > this.scores.bot ? "Has ganado" : "Has perdido";
+    this.ui.endSummary.textContent = `Partido contra ${this.opponentName}`;
+    this.ui.finalPlayerScore.textContent = this.scores.player;
+    this.ui.finalBotScore.textContent = this.scores.bot;
+    this.leaveMultiplayer();
+  }
+
+  leaveMultiplayer() {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.remote.connected = false;
+    this.mode = "bot";
+  }
+
+  // ---------------------------------------------------------------------
+  // UI de lobby (se inyecta en el DOM)
+  // ---------------------------------------------------------------------
+  showLobby(code) {
+    this.hideLobby();
+    const panel = document.createElement("section");
+    panel.id = "mpLobby";
+    panel.className = "modal-screen";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", "mpLobbyTitle");
+    panel.innerHTML = `
+      <div class="modal-card modal-card--compact" style="max-width:460px">
+        <p class="eyebrow">Multijugador</p>
+        <h2 id="mpLobbyTitle">Partida creada</h2>
+        <p>Invita a tu amigo con este código:</p>
+        <div style="display:flex;gap:8px;align-items:center;justify-content:center;margin:14px 0">
+          <code id="mpCode" style="font-size:2rem;letter-spacing:4px;background:#12141a;padding:8px 14px;border-radius:8px;border:1px solid #333">${code}</code>
+          <button id="mpCopyCode" class="text-button" type="button" style="padding:6px 12px">Copiar</button>
+        </div>
+        <p id="mpStatus" style="color:#d7f171">Esperando oponente… La partida empieza al unirse.</p>
+        <div class="modal-actions" style="justify-content:center;gap:12px">
+          <button id="mpCancel" class="secondary-button" type="button">Cancelar</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("app").appendChild(panel);
+    this.mpLobby = panel;
+
+    document.getElementById("mpCopyCode").addEventListener("click", () => {
+      navigator.clipboard.writeText(code).then(() => {
+        const btn = document.getElementById("mpCopyCode");
+        const old = btn.textContent;
+        btn.textContent = "¡Copiado!";
+        setTimeout(() => (btn.textContent = old), 1200);
+      });
+    });
+
+    document.getElementById("mpCancel").addEventListener("click", () => {
+      this.leaveMultiplayer();
+      this.hideLobby();
+    });
+
+    this.updateLobbyStatus("Esperando oponente…");
+  }
+
+  hideLobby() {
+    if (this.mpLobby) {
+      this.mpLobby.remove();
+      this.mpLobby = null;
+    }
+  }
+
+  updateLobbyStatus(text) {
+    this.mpError = text.includes("No se pudo") || text.includes("Desconectado") || text.includes("abandonó") ? text : null;
+    const el = document.getElementById("mpStatus");
+    if (el) el.textContent = text;
+    const btn = document.getElementById("mpReady");
+    if (btn) btn.disabled = !this.remote.connected;
+  }
+
+  enterMultiplayerGame() {
+    this.hideLobby();
+    this.ui.menu.hidden = true;
+    this.ui.hud.hidden = false;
+    this.canvas.inert = false;
+    this.ui.hud.inert = false;
+    this.ball.visible = true;
+    this.state = "playing";
+    this.ui.servePrompt.hidden = true;
+    this.ui.pointToast.hidden = true;
+    this.ui.playerName.textContent = this.config.nickname;
+    this.ui.botName.textContent = this.opponentName;
+    this.ui.rally.textContent = "Rally 0";
+    this.updateScoreboard();
+    this.resumeAudio();
+  }
+
+  joinLobbyUI() {
+    // Panel rápido para unirse con código
+    this.hideLobby();
+    const panel = document.createElement("section");
+    panel.id = "mpJoinLobby";
+    panel.className = "modal-screen";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", "mpJoinTitle");
+    panel.innerHTML = `
+      <div class="modal-card modal-card--compact" style="max-width:460px">
+        <p class="eyebrow">Unirse a partida</p>
+        <h2 id="mpJoinTitle">Código de invitación</h2>
+        <div class="field-group" style="margin:16px 0">
+          <label for="mpJoinCode">Código (6 caracteres)</label>
+          <input id="mpJoinCode" type="text" maxlength="6" autocapitalize="off" spellcheck="false" style="width:100%;padding:10px;border-radius:8px;border:1px solid #333;background:#0b0d10;color:#fff" />
+        </div>
+        <p id="mpJoinError" class="field-error" style="margin:8px 0"></p>
+        <div class="modal-actions" style="justify-content:center;gap:12px">
+          <button id="mpJoinGo" class="primary-button" type="button">Unirse</button>
+          <button id="mpJoinCancel" class="secondary-button" type="button">Cancelar</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("app").appendChild(panel);
+    this.mpLobby = panel;
+
+    const input = document.getElementById("mpJoinCode");
+    const btn = document.getElementById("mpJoinGo");
+    input.addEventListener("input", () => {
+      btn.disabled = input.value.trim().length !== 6;
+    });
+    btn.disabled = true;
+
+    document.getElementById("mpJoinGo").addEventListener("click", () => {
+      const code = input.value.trim().toUpperCase();
+      if (code.length !== 6) return;
+      document.getElementById("mpJoinError").textContent = "";
+      this.joinMultiplayer(code);
+    });
+
+    document.getElementById("mpJoinCancel").addEventListener("click", () => {
+      this.hideLobby();
+    });
+  }
+
   updateHeatMeter() {
     if (!this.ui.heatMeter) return;
     const streak = Math.max(0, this.heatStreak || 0);
@@ -3498,22 +3913,27 @@ class NeonPingPong {
     if (["playing", "serve", "point"].includes(this.state)) {
       this.updatePlayer(dt);
     }
-    if (["playing", "serve", "point", "menu"].includes(this.state)) {
-      this.updateBot(dt, time);
-    }
 
-    if (this.state === "playing") {
-      this.updateBall(dt);
-      if (this.elapsed >= this.nextPowerAt && this.currentRally >= 2 && !this.powerOrb.active) {
-        this.spawnPowerOrb();
+    if (this.mode === "multiplayer") {
+      this.updateMultiplayer(dt, time);
+    } else {
+      if (["playing", "serve", "point", "menu"].includes(this.state)) {
+        this.updateBot(dt, time);
       }
-      this.updatePowerOrb(dt, time);
-      this.updateBallPowerVisual(time);
-    } else if (this.state === "point" && performance.now() >= this.pointResetAt) {
-      if (this.isMatchOver()) this.finishMatch();
-      else this.prepareServe();
-    } else if (this.state === "menu") {
-      this.bot.paddle.visible = true;
+
+      if (this.state === "playing") {
+        this.updateBall(dt);
+        if (this.elapsed >= this.nextPowerAt && this.currentRally >= 2 && !this.powerOrb.active) {
+          this.spawnPowerOrb();
+        }
+        this.updatePowerOrb(dt, time);
+        this.updateBallPowerVisual(time);
+      } else if (this.state === "point" && performance.now() >= this.pointResetAt) {
+        if (this.isMatchOver()) this.finishMatch();
+        else this.prepareServe();
+      } else if (this.state === "menu") {
+        this.bot.paddle.visible = true;
+      }
     }
 
     this.updatePowerBursts(dt);

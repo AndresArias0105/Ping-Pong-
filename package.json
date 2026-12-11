@@ -1,0 +1,12 @@
+{
+  "name": "ping-pong-neon",
+  "version": "1.0.0",
+  "description": "Ping pong 3D con multijugador por código de invitación",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

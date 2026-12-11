@@ -13,6 +13,35 @@ El juego es un sitio estático: no necesita build, servidor propio ni variables 
 
 La entrada es `index.html`; three.js y los módulos se sirven localmente desde `vendor/`, sin CDN.
 
+## Multijugador 1v1 (código de invitación)
+
+El multijugador usa un servidor WebSocket autoritativo propio (`server.js`). No funciona en un despliegue estático como Vercel: hay que ejecutar el servidor Node.
+
+1. Instala dependencias una vez:
+
+   ```bash
+   npm install
+   ```
+
+2. Arranca el servidor de partidas (puerto `3001`):
+
+   ```bash
+   npm start
+   # o: node server.js
+   ```
+
+3. Sirve el cliente (por ejemplo, en el puerto `8080`):
+
+   ```bash
+   python -m http.server 8080
+   ```
+
+4. Abre `http://localhost:8080` en dos pestañas o dos dispositivos de la misma red.
+   - En una, pulsa **Crear partida** y copia el código de 6 caracteres.
+   - En la otra, pulsa **Unirse**, escribe el código y confirma.
+
+La partida empieza automáticamente cuando entra el segundo jugador. El servidor simula la bola y las palas; cada cliente solo envía su posición de pala. La URL del WebSocket es `ws://localhost:3001` (puede cambiarse con la constante `wsUrl` en `game.js` o con la variable de entorno `PORT` del servidor).
+
 ## Controles
 
 | Acción | Ratón / teclado | Táctil |
@@ -82,7 +111,9 @@ Los tres rivales son invisibles: solo verás su pala flotando al otro lado de la
 ping-pong-neon/
 ├── index.html        Interfaz, menú, HUD y modales
 ├── styles.css        Diseño responsive y estilos de la interfaz
-├── game.js           Escena three.js, física, bots y persistencia
+├── game.js           Escena three.js, física, bots, multijugador y persistencia
+├── server.js         Servidor WebSocket autoritativo para partidas 1v1
+├── package.json      Dependencia `ws` y script de arranque
 ├── README.md         Instrucciones de despliegue y uso
 └── vendor/
     ├── three.module.js
