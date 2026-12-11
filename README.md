@@ -11,36 +11,63 @@ El juego es un sitio estático: no necesita build, servidor propio ni variables 
 3. Usa **Framework Preset: Other**, deja **Build Command** vacío y **Output Directory** en `.` (la raíz del proyecto).
 4. Pulsa **Deploy**.
 
-La entrada es `index.html`; three.js y los módulos se sirven localmente desde `vendor/`, sin CDN.
+La entrada es `index.html`; three.js y los módulos se sirven localmente desde `vendor/`, sin CDN. Este despliegue estático permite el modo contra bots; para el multijugador 1v1 hace falta el servidor Node (ver la sección siguiente).
 
 ## Multijugador 1v1 (código de invitación)
 
-El multijugador usa un servidor WebSocket autoritativo propio (`server.js`). No funciona en un despliegue estático como Vercel: hay que ejecutar el servidor Node.
+El multijugador usa un servidor WebSocket autoritativo propio (`server.js`). El servidor sirve **también el cliente** (HTML, CSS, JS y `vendor/`) en el mismo puerto, así que con un solo proceso tienes juego + partidas.
 
-1. Instala dependencias una vez:
+### En local
 
-   ```bash
-   npm install
+```bash
+npm install
+npm start          # http://localhost:3001 (cliente + WebSocket)
+```
+
+Abre `http://localhost:3001` en dos pestañas: en una pulsa **Crear partida** y copia el código; en la otra pulsa **Unirse**, escribe el código y confirma. La partida empieza automáticamente cuando entra el segundo jugador.
+
+También puedes servir el cliente por separado (`python -m http.server 8080`); en `localhost` el cliente conecta igualmente a `ws://localhost:3001`.
+
+### En internet
+
+Al desplegar, el cliente usa automáticamente `wss://<tu-dominio>` (mismo origen). Solo necesitas desplegar `server.js` como servicio Node; no hace falta configurar la URL.
+
+**Opción recomendada: un solo servicio (Render / Railway / Fly.io / VPS)**
+
+1. Sube el repo a GitHub.
+2. Crea un **Web Service** (Node) apuntando al repo:
+   - **Build:** `npm install`
+   - **Start:** `npm start`
+   - El puerto lo inyecta la plataforma en `PORT` (el servidor ya lo respeta).
+3. Abre la URL pública que te da el servicio y compártela. Cada jugador entra a esa misma URL, uno crea y el otro se une con el código.
+4. Usa **HTTPS** (Render/Railway/Fly lo dan gratis): el cliente cambiará solo a `wss://`, necesario porque los navegadores bloquean WebSocket inseguro desde páginas HTTPS.
+
+**Opción: cliente estático en Vercel + servidor WS aparte (Render/Railway)**
+
+1. Despliega el cliente en Vercel como sitio estático (sección anterior).
+2. Despliega `server.js` en Render/Railway y copia su URL pública (por ejemplo `https://ping-pong-ws.onrender.com`).
+3. En `index.html`, rellena el meta con la URL del WebSocket:
+
+   ```html
+   <meta name="neon-ws-url" content="wss://ping-pong-ws.onrender.com" />
    ```
 
-2. Arranca el servidor de partidas (puerto `3001`):
+4. Vuelve a desplegar el cliente. El cliente conectará a ese `wss://`.
 
-   ```bash
-   npm start
-   # o: node server.js
-   ```
+**Opción rápida sin desplegar: túnel a tu PC**
 
-3. Sirve el cliente (por ejemplo, en el puerto `8080`):
+Con el servidor levantado en local (`npm start`), expón el puerto con un túnel:
 
-   ```bash
-   python -m http.server 8080
-   ```
+```bash
+npx cloudflared tunnel --url http://localhost:3001
+# o: ngrok http 3001
+```
 
-4. Abre `http://localhost:8080` en dos pestañas o dos dispositivos de la misma red.
-   - En una, pulsa **Crear partida** y copia el código de 6 caracteres.
-   - En la otra, pulsa **Unirse**, escribe el código y confirma.
+Comparte la URL `https://...` que genera el túnel. Como el cliente y el WebSocket salen por el mismo puerto, el otro jugador entra a esa URL y todo funciona. Mantén tu PC encendida mientras jugáis.
 
-La partida empieza automáticamente cuando entra el segundo jugador. El servidor simula la bola y las palas; cada cliente solo envía su posición de pala. La URL del WebSocket es `ws://localhost:3001` (puede cambiarse con la constante `wsUrl` en `game.js` o con la variable de entorno `PORT` del servidor).
+> Nota: en planes gratuitos el servicio puede “dormir” sin tráfico; la primera conexión tarda unos segundos en despertar. Evita plataformas que solo soportan funciones serverless (las conexiones WebSocket persistentes no encajan).
+
+La partida empieza automáticamente cuando entra el segundo jugador. El servidor simula la bola y las palas; cada cliente solo envía su posición de pala.
 
 ## Controles
 

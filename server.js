@@ -1,7 +1,10 @@
 const WebSocket = require("ws");
 const http = require("http");
+const fs = require("fs");
+const path = require("path");
 
 const PORT = process.env.PORT || 3001;
+const ROOT = __dirname;
 
 // ---------- Constantes de mesa (iguales que en game.js) ----------
 const TABLE = {
@@ -40,8 +43,67 @@ function newState() {
   };
 }
 
-const wss = new WebSocket.Server({ port: PORT });
-console.log(`Multijugador WS escuchando en ws://localhost:${PORT}`);
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+function serveStatic(req, res) {
+  if (req.url === "/health" || req.url === "/healthz") {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("ok");
+    return;
+  }
+
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  } catch (e) {
+    res.writeHead(400);
+    res.end("Bad request");
+    return;
+  }
+  if (pathname === "/") pathname = "/index.html";
+
+  const filePath = path.join(ROOT, pathname);
+  // Evita salir de la carpeta del proyecto.
+  if (filePath !== path.join(ROOT, "index.html") && !filePath.startsWith(ROOT + path.sep)) {
+    res.writeHead(403);
+    res.end("Forbidden");
+    return;
+  }
+
+  fs.stat(filePath, (err, stat) => {
+    if (err || !stat.isFile()) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("No encontrado");
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      "Content-Type": MIME[ext] || "application/octet-stream",
+      "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=3600",
+    });
+    fs.createReadStream(filePath).pipe(res);
+  });
+}
+
+const server = http.createServer(serveStatic);
+const wss = new WebSocket.Server({ server });
+server.listen(PORT, () => {
+  console.log(`Servidor en http://localhost:${PORT} (cliente + WebSocket en la misma URL)`);
+});
 
 wss.on("connection", (ws) => {
   ws.id = Math.random().toString(36).slice(2, 9);

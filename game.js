@@ -695,7 +695,11 @@ class NeonPingPong {
     // ---- Multijugador ----
     this.mode = "bot"; // "bot" | "multiplayer"
     this.ws = null;
-    this.wsUrl = "ws://localhost:3001";
+    // Prioridad: meta `neon-ws-url` > localhost:3001 > mismo origen (wss en producción).
+    const wsMeta = document.querySelector('meta[name="neon-ws-url"]');
+    const wsOverride = wsMeta && wsMeta.content ? wsMeta.content.trim() : "";
+    const isLocal = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+    this.wsUrl = wsOverride || (isLocal ? "ws://localhost:3001" : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`);
     this.side = null; // "left" | "right"
     this.opponentName = "Oponente";
     this.remote = {
